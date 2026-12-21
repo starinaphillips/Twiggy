@@ -21,10 +21,35 @@ def test_allergen_aliases():
     assert normalize_allergens([]) == frozenset()
 
 
-def test_unknown_allergen_raises_instead_of_being_ignored():
+def test_unknown_allergens_never_raise_and_are_kept_verbatim():
+    known, unknown = safety.split_allergens(["Peanuts", "Fish", "  ", "Sesame Seeds", "fish"])
+    assert known == {"peanut"}
+    assert unknown == ("Fish", "Sesame Seeds")          # exactly as typed, no duplicates, blanks dropped
+    p = Profile.from_input(diet="nonveg", allergens=["fish", "Sesame Seeds", "peanut"])
+    assert p.unknown_allergens == ("fish", "Sesame Seeds")
+    assert {"peanut", "fish", "sesame seeds"} <= p.allergens
+    assert "fish" in p.allergen_note and "Sesame Seeds" in p.allergen_note and "no data" in p.allergen_note
+    assert Profile.from_input(allergens=["peanut"]).allergen_note is None
+    # odd inputs must not blow up either
+    assert Profile.from_input(allergens=["", None, 5, "aéb"]).unknown_allergens == ("5", "aéb")
+
+
+def test_unknown_allergen_blocks_exact_matches_only():
+    p = Profile.from_input(diet="nonveg", allergens=["fish"])
+    assert safety.dish_violations({**dish("nonveg"), "name": "Fish Fry (Large)"}, p) == ["name mentions fish"]
+    assert safety.dish_violations({**dish("veg"), "name": "Dal Makhani"}, p) == []
+    assert safety.dish_violations(dish("nonveg", allergens=["fish"]), p) == ["contains fish"]  # if data ever tags it
+    plural = Profile.from_input(allergens=["sesame seeds"])
+    assert safety.dish_violations({**dish("veg"), "name": "Sesame Seed Naan"}, plural) == ["name mentions sesame seeds"]
+
+
+def test_profile_location_must_be_both_or_neither():
+    assert Profile.from_input(lat="12.9", lng="77.6").lat == 12.9
     with pytest.raises(TwiggyError) as e:
-        normalize_allergens(["fish"])
-    assert e.value.code == "unknown_allergen"
+        Profile.from_input(lat=12.9)
+    assert e.value.code == "invalid_location"
+    with pytest.raises(TwiggyError):
+        Profile.from_input(lat=123, lng=77)
 
 
 def test_diet_aliases_and_unknown():

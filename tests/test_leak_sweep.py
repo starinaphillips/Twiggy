@@ -61,6 +61,7 @@ def test_there_are_enough_profiles_to_mean_something():
     assert len(profiles()) >= 25
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("diet,allergens,city", profiles())
 def test_zero_leaks_in_search_and_menu(ro_conn, diet, allergens, city):
     profile = Profile.from_input(diet=diet, allergens=allergens, city=city)
@@ -101,6 +102,20 @@ def test_zero_leaks_in_search_and_menu(ro_conn, diet, allergens, city):
 
     assert menus_seen == 120 and dishes_seen > 0
     assert problems == []
+
+
+def test_zero_leaks_quick_smoke(ro_conn):
+    """Fast version of the sweep that runs on every pytest: 6 tricky profiles, menus only."""
+    tricky = [("veg", ["peanut"], "Bengaluru"), ("jain", ["gluten"], "Delhi"), ("eggetarian", ["dairy"], None),
+              ("nonveg", ["shellfish"], "Chennai"), ("veg", ["nuts"], None), ("nonveg", ["milk"], "Bangalore")]
+    seen = 0
+    for diet, allergens, city in tricky:
+        profile = Profile.from_input(diet=diet, allergens=allergens, city=city)
+        for (rid,) in ro_conn.execute("SELECT id FROM restaurants").fetchall():
+            for d in core.get_menu(ro_conn, profile, rid)["dishes"]:
+                seen += 1
+                assert leak(d["id"], diet, allergens) is None
+    assert seen > 1000
 
 
 def test_the_sweep_would_catch_a_leak():

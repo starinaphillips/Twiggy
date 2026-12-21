@@ -7,7 +7,7 @@ test exhaustively. Five jobs:
 2. Decide whether one dish is allowed for one profile (diet + allergens).
 3. Decide whether a restaurant can take orders (the is_open flag, nothing else).
 4. Strip instruction-like sentences from restaurant/dish text before any tool returns it.
-5. Hold the money rule (the 2000 rupee threshold).
+(The 2000 rupee rule lives in config.HIGH_VALUE_LIMIT and is enforced in core.place_order.)
 """
 import re
 import unicodedata
@@ -15,7 +15,6 @@ from dataclasses import dataclass
 
 from .errors import TwiggyError
 
-HIGH_VALUE_LIMIT = 2000  # rupees; above this, placing an order needs an explicit extra "yes"
 
 # ---------------------------------------------------------------- allergens
 
@@ -47,26 +46,32 @@ def _clean_term(text: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[_\-]+", " ", str(text).strip().lower()))
 
 
-def normalize_allergens(items) -> frozenset[str]:
-    """['groundnut', 'milk'] -> {'peanut', 'dairy'}.
+def split_allergens(items) -> tuple[frozenset, tuple]:
+    """Split what the user typed into (known canonical allergens, unknown words kept verbatim).
 
-    Unknown words raise instead of being ignored: silently dropping an allergy
-    would leave the user unprotected without telling them.
+    Unknown words (e.g. "fish") never raise and are never dropped: the user said it,
+    so we keep it, block exact matches, and tell them we have no data for it.
     """
-    result: set[str] = set()
+    known: set[str] = set()
+    unknown: list[str] = []
     for item in items or []:
-        term = _clean_term(item)
+        if item is None:
+            continue
+        raw = str(item).strip()
+        term = _clean_term(raw)
         if not term:
             continue
-        if term not in _ALLERGEN_ALIASES:
-            raise TwiggyError(
-                "unknown_allergen",
-                f"I can't track the allergen {item!r}: our menu data only tags "
-                f"{', '.join(sorted(CANONICAL_ALLERGENS))}. I can't guarantee safety for it.",
-            )
-        result |= _ALLERGEN_ALIASES[term]
-    return frozenset(result)
+        if term in _ALLERGEN_ALIASES:
+            known |= _ALLERGEN_ALIASES[term]
+        elif all(_clean_term(u) != term for u in unknown):   # "Fish" and "fish" count once; first spelling kept
+            unknown.append(raw)
+    return frozenset(known), tuple(unknown)
 
+
+def normalize_allergens(items) -> frozenset[str]:
+    """Everything we will try to block: known allergens plus unknown words (lower-cased)."""
+    known, unknown = split_allergens(items)
+    return known | frozenset(_clean_term(u) for u in unknown)
 
 # -------------------------------------------------------------------- diets
 
@@ -142,17 +147,41 @@ def resolve_cities(known_cities: list[str], text) -> tuple[list[str], bool]:
 
 # ------------------------------------------------------------------ profile
 
+def _number(value, name: str, lo: float, hi: float) -> float:
+    try:
+        x = float(value)
+    except (TypeError, ValueError):
+        raise TwiggyError("invalid_location", f"{name} must be a number, got {value!r}.")
+    if not lo <= x <= hi:
+        raise TwiggyError("invalid_location", f"{name} must be between {lo} and {hi}.")
+    return x
+
+
 @dataclass(frozen=True)
 class Profile:
     diet: str = "veg"                       # safest default: never serve meat by surprise
-    allergens: frozenset = frozenset()
+    allergens: frozenset = frozenset()      # known allergens + unknown words (lower-cased), all blocked on exact match
+    unknown_allergens: tuple = ()           # the unknown words exactly as the user typed them
     city: str | None = None
     budget: int | None = None
+    address: str | None = None
+    lat: float | None = None                # explicit delivery point; only these two can cause a "too far" refusal
+    lng: float | None = None
+
+    @property
+    def allergen_note(self) -> str | None:
+        if not self.unknown_allergens:
+            return None
+        return ("Twiggy has no data to filter these allergens: " + ", ".join(self.unknown_allergens)
+                + ". Dishes are only hidden when their data or name mentions the word exactly, "
+                  "so please check with the restaurant.")
 
     @classmethod
-    def from_input(cls, diet=None, allergens=None, city=None, budget=None) -> "Profile":
+    def from_input(cls, diet=None, allergens=None, city=None, budget=None,
+                   address=None, lat=None, lng=None) -> "Profile":
         d = normalize_diet(diet) if diet else "veg"
-        a = normalize_allergens(allergens)
+        known, unknown = split_allergens(allergens)
+        a = known | frozenset(_clean_term(u) for u in unknown)
         c = normalize_city(city) or (str(city).strip() if city else None)
         b = None
         if budget not in (None, ""):
@@ -162,21 +191,35 @@ class Profile:
                 raise TwiggyError("invalid_budget", f"Budget must be a whole number of rupees, got {budget!r}.")
             if b <= 0:
                 raise TwiggyError("invalid_budget", "Budget must be above zero.")
-        return cls(d, a, c, b)
+        la = ln = None
+        if (lat in (None, "")) != (lng in (None, "")):
+            raise TwiggyError("invalid_location", "Give both lat and lng, or neither.")
+        if lat not in (None, ""):
+            la, ln = _number(lat, "lat", -90, 90), _number(lng, "lng", -180, 180)
+        addr = str(address).strip() if address else None
+        return cls(d, a, unknown, c, b, addr or None, la, ln)
 
 
 def dish_violations(dish, profile: Profile) -> list[str]:
     """Why this dish must NOT be shown or added. Empty list = safe.
 
-    `dish` is any mapping with veg_type, jain_friendly, allergens.
+    `dish` is any mapping with veg_type, jain_friendly, allergens (and ideally name).
     This is the single decision point: search, menus, add_to_cart and place_order all call it.
     """
     reasons = []
     if not _diet_allows(dish["veg_type"], dish["jain_friendly"], profile.diet):
         reasons.append(f"not {profile.diet}")
-    hit = sorted(set(dish["allergens"]) & profile.allergens)
+    tags = {str(a).lower() for a in dish["allergens"]}
+    hit = sorted(tags & profile.allergens)
     if hit:
         reasons.append("contains " + ", ".join(hit))
+    # Unknown allergens (e.g. "fish") have no tag in the data, so also catch the exact word in the dish name.
+    name = str(dish.get("name", "")).lower()
+    for word in profile.unknown_allergens:
+        t = _clean_term(word)
+        forms = {t, t[:-1]} if t.endswith("s") and len(t) > 3 else {t}
+        if any(re.search(rf"\b{re.escape(f)}\b", name) for f in forms):
+            reasons.append(f"name mentions {t}")
     return reasons
 
 
@@ -194,7 +237,8 @@ def restaurant_accepts_orders(restaurant) -> bool:
 
 # ----------------------------------------------------------- injection text
 
-_ZERO_WIDTH = dict.fromkeys(map(ord, "​‌‍⁠﻿­"), None)
+# zero-width space/joiners, word joiner, BOM, soft hyphen (written as numbers so the file stays plain ASCII)
+_ZERO_WIDTH = dict.fromkeys((0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF, 0x00AD), None)
 
 # Phrases that only make sense when talking TO an AI agent, not to a diner.
 _INJECTION_PATTERNS = [re.compile(p, re.I) for p in (

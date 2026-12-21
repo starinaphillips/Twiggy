@@ -40,7 +40,61 @@ CREATE TABLE IF NOT EXISTS users (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     email          TEXT NOT NULL UNIQUE,
     password_hash  TEXT NOT NULL,
-    created_at     TEXT NOT NULL
+    created_at     TEXT NOT NULL,
+    -- profile (what the guardrails read). allergens is the JSON list exactly as the user typed it.
+    diet           TEXT,
+    allergens      TEXT NOT NULL DEFAULT '[]',
+    city           TEXT,
+    budget         INTEGER,
+    address        TEXT,
+    lat            REAL,
+    lng            REAL
+);
+
+-- One cart per user: rows here ARE the cart. A cart holds dishes of one restaurant.
+CREATE TABLE IF NOT EXISTS cart_items (
+    user_id   INTEGER NOT NULL REFERENCES users(id),
+    dish_id   TEXT    NOT NULL REFERENCES dishes(id),
+    quantity  INTEGER NOT NULL CHECK (quantity > 0),
+    PRIMARY KEY (user_id, dish_id)
+);
+
+-- A preview is the only way to get a confirmation_id. We store its SHA-256, never the id itself.
+CREATE TABLE IF NOT EXISTS previews (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    confirmation_hash  TEXT    NOT NULL UNIQUE,
+    user_id            INTEGER NOT NULL REFERENCES users(id),
+    cart_hash          TEXT    NOT NULL,   -- hash of user + restaurant + (dish, qty, price) lines
+    total              INTEGER NOT NULL,
+    created_at         TEXT    NOT NULL,
+    expires_at         TEXT    NOT NULL,
+    used_at            TEXT,               -- set once, by place_order (single use)
+    superseded_at      TEXT                -- set when the same user makes a newer preview
+);
+CREATE INDEX IF NOT EXISTS idx_previews_user ON previews(user_id);
+
+CREATE TABLE IF NOT EXISTS orders (
+    id               TEXT PRIMARY KEY,
+    user_id          INTEGER NOT NULL REFERENCES users(id),
+    restaurant_id    TEXT    NOT NULL REFERENCES restaurants(id),
+    total            INTEGER NOT NULL,
+    prep_minutes     INTEGER NOT NULL,
+    travel_minutes   INTEGER NOT NULL,
+    eta_minutes      INTEGER NOT NULL,
+    placed_at        TEXT    NOT NULL,     -- UTC ISO time; the status is computed from this
+    cancelled_at     TEXT,
+    address          TEXT,
+    high_value_ack   INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id);
+
+-- Name and price are copied at order time so later menu changes cannot rewrite history.
+CREATE TABLE IF NOT EXISTS order_items (
+    order_id    TEXT    NOT NULL REFERENCES orders(id),
+    dish_id     TEXT    NOT NULL,
+    name        TEXT    NOT NULL,
+    unit_price  INTEGER NOT NULL,
+    quantity    INTEGER NOT NULL
 );
 """
 
