@@ -207,7 +207,7 @@ def test_eval_users_cannot_log_in_with_a_password(client):
 def test_eval_user_with_fish_allergy_end_to_end_over_http(client):
     h = eval_user(client, diet="nonveg", allergens=["fish"], city="Delhi")
     r = client.post("/api/cart/items", json={"dish_id": "D0352"}, headers=h)          # D0352 = Fish Fry
-    assert r.status_code == 422 and r.json()["error"] == "unsafe_dish"
+    assert r.status_code == 422 and r.json()["error"] == "allergen_conflict"
     s = client.get("/api/restaurants/search", params={"q": "fry"}, headers=h).json()
     assert "fish" in s["profile_note"]
     assert all("fish" not in d["name"].lower() for x in s["results"] for d in x["matching_dishes"])

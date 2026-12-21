@@ -7,8 +7,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import api, catalog, db
+from . import api, catalog, db, mcp_server
 from .errors import TwiggyError, http_status
+
+mcp_gateway = mcp_server.McpGateway()
 
 
 @asynccontextmanager
@@ -17,11 +19,20 @@ async def lifespan(app: FastAPI):
     db.init_db(conn)
     app.state.catalog_counts = catalog.load_catalog(conn)
     conn.close()
-    yield
+    # A fresh MCP server per app start (its session manager can only be started once).
+    mcp_app = mcp_server.make_inner_app(mcp_server.build_server())
+    async with mcp_app.router.lifespan_context(mcp_app):
+        mcp_gateway.inner = mcp_app
+        try:
+            yield
+        finally:
+            mcp_gateway.inner = None
 
 
 app = FastAPI(title="Twiggy Genie", lifespan=lifespan)
 app.include_router(api.router)
+app.add_route("/mcp", mcp_gateway)     # both spellings reach the same endpoint, with no redirect
+app.add_route("/mcp/", mcp_gateway)
 
 
 @app.get("/health")

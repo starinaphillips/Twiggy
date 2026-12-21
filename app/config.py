@@ -51,7 +51,8 @@ MAX_PASSWORD_LENGTH = 256
 # Rate limits: requests per minute per client address. Read at call time, so tests can change them.
 RATE_SIGNUP_PER_MIN = int(os.environ.get("RATE_SIGNUP_PER_MIN", "10"))
 RATE_LOGIN_PER_MIN = int(os.environ.get("RATE_LOGIN_PER_MIN", "20"))
-RATE_EVAL_PER_MIN = int(os.environ.get("RATE_EVAL_PER_MIN", "60"))
+RATE_EVAL_PER_MIN = int(os.environ.get("RATE_EVAL_PER_MIN", "600"))   # test harnesses mint many users
+# The /mcp endpoint has no rate limit on purpose (agents call tools in bursts).
 
 # Spice scale in the data is 0..5.
 SPICY_MIN = 4   # 4 and above counts as "spicy"

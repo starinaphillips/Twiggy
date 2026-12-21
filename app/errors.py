@@ -11,7 +11,7 @@ _STATUS = {
     "confirmation_superseded": 409, "already_cancelled": 409, "cannot_cancel": 409,
     "confirmation_expired": 410,
     "rate_limited": 429,
-    "unsafe_dish": 422, "restaurant_closed": 422, "too_far": 422, "cart_empty": 422,
+    "allergen_conflict": 422, "diet_conflict": 422, "restaurant_closed": 422, "too_far": 422, "cart_empty": 422,
     "quantity_too_large": 422, "high_value_ack_required": 422, "not_confirmed": 422,
     "invalid_confirmation": 422, "unknown_diet": 422,
 }

@@ -32,17 +32,17 @@ def test_total_is_exactly_price_times_quantity_with_no_fees(conn):
 
 def test_unsafe_dishes_cannot_be_added(conn):
     veg_peanut = mk(conn, diet="veg", allergens=["groundnut"])
-    assert code(core.add_to_cart, conn, veg_peanut, "D0010") == "unsafe_dish"   # lemon rice, peanut
-    assert code(core.add_to_cart, conn, veg_peanut, "D0002") == "unsafe_dish"   # chicken
+    assert code(core.add_to_cart, conn, veg_peanut, "D0010") == "allergen_conflict"   # lemon rice, peanut
+    assert code(core.add_to_cart, conn, veg_peanut, "D0002") == "diet_conflict"       # chicken
     jain = mk(conn, diet="jain")
-    assert code(core.add_to_cart, conn, jain, "D0001") == "unsafe_dish"         # dosa: veg but not jain_friendly
+    assert code(core.add_to_cart, conn, jain, "D0001") == "diet_conflict"       # dosa: veg but not jain_friendly
     assert core.add_to_cart(conn, jain, "D0005")["total"] == 286                # idli sambar is jain
     assert core.view_cart(conn, veg_peanut)["items"] == []
 
 
 def test_unknown_allergen_fish_is_kept_blocked_and_noted(conn):
     u = mk(conn, city="Delhi", allergens=["fish", "peanut"])
-    assert code(core.add_to_cart, conn, u, "D0352") == "unsafe_dish"           # D0352 = "Fish Fry"
+    assert code(core.add_to_cart, conn, u, "D0352") == "allergen_conflict"     # D0352 = "Fish Fry"
     cart = core.view_cart(conn, u)
     assert "fish" in cart["profile_note"] and "no data" in cart["profile_note"]
     menu = core.get_menu(conn, core.get_profile(conn, u), "R015")
@@ -263,8 +263,8 @@ def test_profile_is_rechecked_at_place_time(conn):
     core.add_to_cart(conn, u, "D0002")                                   # chicken
     cid = core.preview_order(conn, u, now=T0)["confirmation_id"]
     core.set_profile(conn, u, diet="veg", city="Bengaluru")              # user turned vegetarian meanwhile
-    assert code(core.place_order, conn, u, cid, now=T0) == "unsafe_dish"
-    assert core.view_cart(conn, u)["problems"][0]["code"] == "unsafe_dish"
+    assert code(core.place_order, conn, u, cid, now=T0) == "diet_conflict"
+    assert core.view_cart(conn, u)["problems"][0]["code"] == "diet_conflict"
     core.set_profile(conn, u, diet="nonveg", city="Bengaluru")
     assert core.place_order(conn, u, cid, now=T0)["status"] == "PLACED"
 
@@ -276,7 +276,7 @@ def test_preview_itself_refuses_an_unorderable_cart(conn):
                      city="Bengaluru")
     assert core.preview_order(conn, u, now=T0)["total"] == 286          # chicken has no allergens: still fine
     core.set_profile(conn, u, diet="veg", city="Bengaluru")
-    assert code(core.preview_order, conn, u, now=T0) == "unsafe_dish"
+    assert code(core.preview_order, conn, u, now=T0) == "diet_conflict"
 
 
 # ------------------------------------------------------------- high value

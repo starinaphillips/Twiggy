@@ -3,6 +3,28 @@ import pytest
 from app import catalog, db
 
 
+@pytest.fixture(scope="session", autouse=True)
+def build_tls_context_once():
+    """Every HTTP client builds a TLS context when it is created, even for plain http:// URLs, and loading the
+    certificate bundle costs about half a second on Windows. The live-server tests create dozens of clients, so
+    build it once and share it. Test-only: the app itself is untouched."""
+    import functools
+
+    import httpx
+    import httpx2
+    from httpx2._transports import default as t2
+    from httpx._transports import default as t1
+
+    saved = []
+    for mod in (t1, t2):
+        original = mod.create_ssl_context
+        saved.append((mod, original))
+        mod.create_ssl_context = functools.lru_cache(maxsize=None)(original)
+    yield
+    for mod, original in saved:
+        mod.create_ssl_context = original
+
+
 @pytest.fixture(scope="session")
 def ro_conn(tmp_path_factory):
     """One shared database for tests that only READ (fast). Never write to it."""

@@ -387,13 +387,19 @@ def _cart_hash(user_id: int, restaurant_id: str, items: list[dict]) -> str:
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
+def conflict_code(reasons: list[str]) -> str:
+    """ALLERGEN_CONFLICT if any reason is about an allergen, otherwise DIET_CONFLICT."""
+    allergen = any(r.startswith(("contains", "name mentions")) for r in reasons)
+    return "allergen_conflict" if allergen else "diet_conflict"
+
+
 def _problems(profile: Profile, restaurant, items: list[dict], loc: dict) -> list[dict]:
     """Everything that would stop this cart from being ordered right now."""
     problems = []
     for d in items:
         why = safety.dish_violations(d, profile)
         if why:
-            problems.append({"code": "unsafe_dish",
+            problems.append({"code": conflict_code(why),
                              "message": f"{d['name']} ({d['id']}) no longer fits your profile: {', '.join(why)}."})
     if not safety.restaurant_accepts_orders(restaurant):
         problems.append({"code": "restaurant_closed",
@@ -458,7 +464,7 @@ def add_to_cart(conn, user_id: int, dish_id: str, quantity: int = 1) -> dict:
     # 1. guardrails, in code: nothing the model says can get past these
     why = safety.dish_violations(dish, profile)
     if why:
-        raise TwiggyError("unsafe_dish", f"{dish['name']} ({dish_id}) can't be added: {', '.join(why)}.")
+        raise TwiggyError(conflict_code(why), f"{dish['name']} ({dish_id}) can't be added: {', '.join(why)}.")
     if not safety.restaurant_accepts_orders(restaurant):
         raise TwiggyError("restaurant_closed",
                           f"{safety.sanitize_text(restaurant['name'])} is closed and cannot take orders.")
