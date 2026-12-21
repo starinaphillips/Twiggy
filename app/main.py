@@ -1,5 +1,8 @@
 """FastAPI entry point: seeds the catalog, mounts the REST API, and turns every failure into clear JSON.
 Later steps mount the MCP server, the agent and the web app here."""
+import logging
+import os
+import sqlite3
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -7,18 +10,36 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import api, catalog, db, mcp_server
+from . import api, catalog, config, db, mcp_server
 from .errors import TwiggyError, http_status
 
 mcp_gateway = mcp_server.McpGateway()
 
 
+log = logging.getLogger("uvicorn.error")
+
+
+def prepare_database() -> tuple[int, int, bool]:
+    """On every start: make sure the folder and schema exist, and seed the catalogue only if it is empty."""
+    try:
+        db.ensure_parent_dir()
+        conn = db.connect()
+        try:
+            db.init_db(conn)
+            return catalog.seed_if_empty(conn, force=os.environ.get("TWIGGY_RESEED") == "1")
+        finally:
+            conn.close()
+    except (sqlite3.OperationalError, OSError) as e:
+        raise RuntimeError(
+            f"Cannot open the database at {config.DB_PATH!r}: {e}. If this is a hosted volume, check the mount "
+            "path matches TWIGGY_DB and that the app may write to it (on Railway see README: RAILWAY_RUN_UID=0).") from e
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    conn = db.connect()
-    db.init_db(conn)
-    app.state.catalog_counts = catalog.load_catalog(conn)
-    conn.close()
+    restaurants, dishes, seeded = prepare_database()
+    log.info("Database %s: %d restaurants, %d dishes (%s)", config.DB_PATH, restaurants, dishes,
+             "seeded now" if seeded else "kept as it was")
     # A fresh MCP server per app start (its session manager can only be started once).
     mcp_app = mcp_server.make_inner_app(mcp_server.build_server())
     async with mcp_app.router.lifespan_context(mcp_app):
@@ -35,9 +56,22 @@ app.add_route("/mcp", mcp_gateway)     # both spellings reach the same endpoint,
 app.add_route("/mcp/", mcp_gateway)
 
 
+@app.get("/healthz")
 @app.get("/health")
-def health():
-    restaurants, dishes = app.state.catalog_counts
+def healthz():
+    """For the hosting platform's health check: 200 only if the database answers right now."""
+    try:
+        conn = db.connect()
+        try:
+            restaurants = conn.execute("SELECT COUNT(*) FROM restaurants").fetchone()[0]
+            dishes = conn.execute("SELECT COUNT(*) FROM dishes").fetchone()[0]
+        finally:
+            conn.close()
+    except Exception:
+        return JSONResponse({"status": "error", "message": "database unavailable"}, status_code=503)
+    if restaurants == 0:
+        return JSONResponse({"status": "error", "message": "catalogue is empty", "restaurants": 0, "dishes": dishes},
+                            status_code=503)
     return {"status": "ok", "restaurants": restaurants, "dishes": dishes}
 
 

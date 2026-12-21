@@ -4,6 +4,7 @@ To move to Postgres later: replace connect() and keep the SQL simple
 (we use plain INSERT/SELECT, no SQLite-only features beyond AUTOINCREMENT-free ids).
 """
 import sqlite3
+from pathlib import Path
 
 from . import config
 
@@ -107,6 +108,11 @@ CREATE TABLE IF NOT EXISTS order_items (
     quantity    INTEGER NOT NULL
 );
 """
+
+
+def ensure_parent_dir(path: str | None = None) -> None:
+    """Create the folder that will hold the database file (e.g. /data on a mounted volume)."""
+    Path(path or config.DB_PATH).parent.mkdir(parents=True, exist_ok=True)
 
 
 def connect(path: str | None = None) -> sqlite3.Connection:

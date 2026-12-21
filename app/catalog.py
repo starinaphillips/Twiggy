@@ -50,6 +50,21 @@ def _check_dish(d: dict, restaurant_ids: set[str]) -> tuple:
             int(d["prep_minutes"]), float(d["rating"]))
 
 
+def seed_if_empty(conn, data_dir: Path | None = None, force: bool = False) -> tuple[int, int, bool]:
+    """Load the dataset only when the database has no restaurants yet. Returns (restaurants, dishes, seeded).
+
+    A restart (or a new deploy) therefore never touches existing data, and users, carts and orders are
+    never at risk. `force=True` (env TWIGGY_RESEED=1) reloads the dataset on purpose: it upserts by id and
+    still keeps users and orders, because order items keep their own copy of names and prices.
+    """
+    existing = conn.execute("SELECT COUNT(*) FROM restaurants").fetchone()[0]
+    if existing and not force:
+        dishes = conn.execute("SELECT COUNT(*) FROM dishes").fetchone()[0]
+        return existing, dishes, False
+    restaurants, dishes = load_catalog(conn, data_dir)
+    return restaurants, dishes, True
+
+
 def load_catalog(conn, data_dir: Path | None = None) -> tuple[int, int]:
     """Validate everything first, then write. Safe to call repeatedly."""
     data_dir = Path(data_dir or config.DATA_DIR)

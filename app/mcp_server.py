@@ -11,6 +11,7 @@ The user is taken from the token ONLY. No tool has a user_id parameter, so a mod
 ask for someone else's cart. Tools never contain rules: they call core.py, the same code the REST API uses.
 """
 import contextvars
+import inspect
 import os
 from typing import Annotated, Any
 
@@ -199,7 +200,8 @@ TOOLS = [
 def build_server() -> MCPServer:
     server = MCPServer("twiggy", title="Twiggy", instructions=INSTRUCTIONS, version="1.0.0")
     for fn, annotations in TOOLS:
-        server.add_tool(fn, annotations=annotations)
+        # cleandoc removes the docstring's indentation so the model reads tidy text
+        server.add_tool(fn, description=inspect.cleandoc(fn.__doc__ or ""), annotations=annotations)
     return server
 
 

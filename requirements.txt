@@ -1,6 +1,7 @@
-fastapi
-uvicorn[standard]
-mcp>=2
-openai
-httpx
-pytest
+# Pinned to the versions the tests were run with. Upgrade on purpose, then re-run pytest.
+fastapi==0.168.3
+uvicorn[standard]==0.58.0
+mcp==2.4.0
+openai==3.74.1
+httpx==0.29.0
+pytest==9.2.0

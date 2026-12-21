@@ -78,6 +78,7 @@ def test_lists_exactly_the_required_tools_plus_three_extras(base):
 def test_every_tool_has_input_and_output_schemas(base):
     tools = with_client(base, new_token(base), lambda c: c.list_tools()).tools
     for t in tools:
+        assert "\n    " not in t.description, f"{t.name}: description still carries docstring indentation"
         assert t.input_schema["type"] == "object", t.name
         assert t.output_schema and t.output_schema.get("type") == "object" and t.output_schema.get("properties"), t.name
         assert t.description and len(t.description) > 40, t.name
@@ -202,6 +203,26 @@ def test_allergen_trap_and_friends_are_mcp_errors_starting_with_the_code(base):
     with_client(base, veg_peanut, trap)
     with_client(base, fish, fish_trap)
     with_client(base, plain, closed)
+
+
+def test_tool_failures_come_back_as_is_error_true_with_the_code_first(base):
+    """The two failures that matter most: an allergen conflict, and place_order with no preview.
+    is_error must be true (not a successful result carrying an error message), and the text starts with the code."""
+    token = new_token(base, diet="veg", allergens=["peanut"], city="Bengaluru")
+
+    async def flow(c):
+        conflict = await c.call_tool("add_to_cart", {"dish_id": "D0010"})                 # Lemon Rice has peanut
+        assert conflict.is_error is True and conflict.structured_content is None
+        assert conflict.content[0].text.startswith("ALLERGEN_CONFLICT: ")
+
+        no_preview = await c.call_tool("place_order", {"confirmation_id": "cf_never_previewed"})
+        assert no_preview.is_error is True and no_preview.structured_content is None
+        assert no_preview.content[0].text.startswith("INVALID_CONFIRMATION: ")
+
+        fine = await c.call_tool("view_cart", {})                                          # and success is NOT an error
+        assert fine.is_error is False and fine.structured_content["item_count"] == 0
+
+    with_client(base, token, flow)
 
 
 def test_bad_arguments_are_errors_not_crashes(base):
