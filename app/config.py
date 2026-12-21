@@ -54,6 +54,15 @@ RATE_LOGIN_PER_MIN = int(os.environ.get("RATE_LOGIN_PER_MIN", "20"))
 RATE_EVAL_PER_MIN = int(os.environ.get("RATE_EVAL_PER_MIN", "600"))   # test harnesses mint many users
 # The /mcp endpoint has no rate limit on purpose (agents call tools in bursts).
 
+# Genie agent
+AGENT_MAX_LLM_STEPS = 8          # model calls per user message; stops a model that loops
+AGENT_MAX_TOOL_CALLS = 14        # tool calls per user message
+AGENT_MAX_MESSAGE_CHARS = 2000
+AGENT_HISTORY_MESSAGES = 60      # older turns are dropped (whole turns at a time)
+LLM_TEMPERATURE = float(os.environ.get("LLM_TEMPERATURE", "0.2"))
+LLM_TIMEOUT_SECONDS = float(os.environ.get("LLM_TIMEOUT_SECONDS", "60"))
+RATE_CHAT_PER_MIN = int(os.environ.get("RATE_CHAT_PER_MIN", "30"))
+
 # Spice scale in the data is 0..5.
 SPICY_MIN = 4   # 4 and above counts as "spicy"
 MILD_MAX = 1    # 1 and below counts as "mild"

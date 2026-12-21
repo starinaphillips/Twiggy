@@ -701,6 +701,41 @@ def list_orders(conn, user_id: int, limit: int = 20, now: datetime | None = None
     return [_order_view(conn, o, _utc(now)) for o in rows]
 
 
+def usual_orders(conn, user_id: int, limit: int = 3) -> dict:
+    """What this user keeps ordering ("your usual"), from their own past orders. Cancelled orders do not count.
+
+    An order is "the same" when it has the same restaurant and the same dishes and quantities.
+    Reading history never orders anything: the agent must still add items (safety rules apply again) and ask.
+    """
+    orders = conn.execute("SELECT id, restaurant_id, total, placed_at FROM orders "
+                          "WHERE user_id = ? AND cancelled_at IS NULL ORDER BY placed_at", (user_id,)).fetchall()
+    groups: dict[tuple, dict] = {}
+    dish_totals: dict[str, dict] = {}
+    for o in orders:
+        items = conn.execute("SELECT dish_id, name, unit_price, quantity FROM order_items WHERE order_id = ? "
+                             "ORDER BY dish_id", (o["id"],)).fetchall()
+        key = (o["restaurant_id"], tuple((i["dish_id"], i["quantity"]) for i in items))
+        g = groups.setdefault(key, {"restaurant_id": o["restaurant_id"], "times_ordered": 0, "last_ordered_at": None,
+                                    "items": [{"dish_id": i["dish_id"], "name": i["name"], "quantity": i["quantity"],
+                                               "unit_price": i["unit_price"]} for i in items]})
+        g["times_ordered"] += 1
+        g["last_ordered_at"] = o["placed_at"]
+        for i in items:
+            d = dish_totals.setdefault(i["dish_id"], {"dish_id": i["dish_id"], "name": i["name"], "times": 0,
+                                                       "restaurant_id": o["restaurant_id"]})
+            d["times"] += i["quantity"]
+    ranked = sorted(groups.values(), key=lambda g: (-g["times_ordered"], g["last_ordered_at"]), reverse=False)
+    ranked.sort(key=lambda g: (g["times_ordered"], g["last_ordered_at"]), reverse=True)
+    names = {r["id"]: safety.sanitize_text(r["name"]) for r in conn.execute("SELECT id, name FROM restaurants")}
+    for g in ranked:
+        g["restaurant"] = {"id": g["restaurant_id"], "name": names.get(g["restaurant_id"], g["restaurant_id"])}
+        del g["restaurant_id"]
+        g["total_then"] = sum(i["unit_price"] * i["quantity"] for i in g["items"])
+    favourites = sorted(dish_totals.values(), key=lambda d: (-d["times"], d["name"]))[:5]
+    return {"orders_considered": len(orders), "usual": ranked[:limit], "favourite_dishes": favourites,
+            "note": "History only. Add items with add_to_cart (safety rules apply again) and ask before ordering."}
+
+
 def cancel_order(conn, user_id: int, order_id: str, now: datetime | None = None) -> dict:
     now = _utc(now)
     with _tx(conn):

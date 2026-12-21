@@ -10,7 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import api, catalog, config, db, demo, mcp_server
+from . import api, catalog, chat, config, db, demo, mcp_server
 from .errors import TwiggyError, http_status
 
 mcp_gateway = mcp_server.McpGateway()
@@ -55,6 +55,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Twiggy Genie", lifespan=lifespan)
 app.include_router(api.router)
+app.include_router(chat.router)
 app.add_route("/mcp", mcp_gateway)     # both spellings reach the same endpoint, with no redirect
 app.add_route("/mcp/", mcp_gateway)
 
