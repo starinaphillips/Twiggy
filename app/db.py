@@ -51,6 +51,16 @@ CREATE TABLE IF NOT EXISTS users (
     lng            REAL
 );
 
+-- Bearer tokens. Only the SHA-256 of a token is stored, never the token itself.
+CREATE TABLE IF NOT EXISTS tokens (
+    token_hash  TEXT PRIMARY KEY,
+    user_id     INTEGER NOT NULL REFERENCES users(id),
+    kind        TEXT NOT NULL,             -- 'session' (signup/login) or 'eval'
+    created_at  TEXT NOT NULL,
+    expires_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tokens_user ON tokens(user_id);
+
 -- One cart per user: rows here ARE the cart. A cart holds dishes of one restaurant.
 CREATE TABLE IF NOT EXISTS cart_items (
     user_id   INTEGER NOT NULL REFERENCES users(id),
@@ -107,5 +117,6 @@ def connect(path: str | None = None) -> sqlite3.Connection:
 
 
 def init_db(conn: sqlite3.Connection) -> None:
+    conn.execute("PRAGMA journal_mode = WAL")   # readers do not block the writer
     conn.executescript(SCHEMA)
     conn.commit()

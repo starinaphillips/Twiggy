@@ -14,4 +14,5 @@ COPY web ./web
 ENV TWIGGY_DB=/srv/state/twiggy.db
 RUN mkdir -p /srv/state
 EXPOSE 8000
-CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]
+# --proxy-headers: behind a host's load balancer, use the real client address (for rate limits)
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers --forwarded-allow-ips='*'"]

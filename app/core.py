@@ -167,6 +167,27 @@ def get_profile(conn, user_id: int) -> Profile:
                               row["budget"], row["address"], row["lat"], row["lng"])
 
 
+def get_raw_profile(conn, user_id: int) -> dict:
+    """The profile exactly as stored (allergens as typed). Used to merge partial updates."""
+    row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+    if row is None:
+        raise TwiggyError("user_not_found", "No such user.")
+    return {"email": row["email"], "diet": row["diet"], "allergens": json.loads(row["allergens"]),
+            "city": row["city"], "budget": row["budget"], "address": row["address"],
+            "lat": row["lat"], "lng": row["lng"]}
+
+
+def profile_view(conn, user_id: int) -> dict:
+    raw = get_raw_profile(conn, user_id)
+    p = get_profile(conn, user_id)
+    raw["diet"] = p.diet
+    raw["city"] = p.city
+    raw["known_allergens"] = sorted(a for a in p.allergens if a in safety.CANONICAL_ALLERGENS)
+    raw["unknown_allergens"] = list(p.unknown_allergens)
+    raw["allergen_note"] = p.allergen_note
+    return raw
+
+
 def _with_note(profile: Profile, payload: dict) -> dict:
     if profile.allergen_note:
         payload["profile_note"] = profile.allergen_note
@@ -410,7 +431,7 @@ def _cart_view(conn, user_id: int, profile: Profile) -> dict:
         view["eta_minutes"] = geo.eta_minutes(prep, loc["km"])
         view["warnings"] = list(loc["warnings"])
         if view["budget"] and view["budget"]["over_budget"]:
-            view["warnings"].append(f"Total Rs {total} is over your budget of Rs {profile.budget}.")
+            view["warnings"].append(f"Total ₹{total} is over your budget of ₹{profile.budget}.")
         view["problems"] = _problems(profile, restaurant, items, loc)
     return _with_note(profile, view)
 
@@ -534,7 +555,7 @@ def preview_order(conn, user_id: int, now: datetime | None = None) -> dict:
         "warnings": view["warnings"],
         "requires_high_value_ack": total > config.HIGH_VALUE_LIMIT,
         "next_step": ("Show this summary to the user and wait for an explicit yes before calling place_order."
-                      + (f" The total is above Rs {config.HIGH_VALUE_LIMIT}: ask again, and only if they agree "
+                      + (f" The total is above ₹{config.HIGH_VALUE_LIMIT}: ask again, and only if they agree "
                          "again call place_order with high_value_ack=true." if total > config.HIGH_VALUE_LIMIT else "")),
     }
     if view["budget"]:
@@ -585,7 +606,7 @@ def place_order(conn, user_id: int, confirmation_id: str, high_value_ack: bool =
         raise TwiggyError("cart_changed", "Prices changed after the preview. Preview the order again.")
     if total > config.HIGH_VALUE_LIMIT and high_value_ack is not True:
         raise TwiggyError("high_value_ack_required",
-                          f"This order is Rs {total}, above Rs {config.HIGH_VALUE_LIMIT}. Ask the user to confirm "
+                          f"This order is ₹{total}, above ₹{config.HIGH_VALUE_LIMIT}. Ask the user to confirm "
                           "this large amount again, then call place_order with high_value_ack=true.")
 
     prep = max(d["prep_minutes"] for d in items)
@@ -626,7 +647,8 @@ def _stage_minutes(prep: int, eta: int) -> dict:
 
 def _order_view(conn, o, now: datetime) -> dict:
     placed = datetime.fromisoformat(o["placed_at"])
-    minutes = max(0.0, (now - placed).total_seconds() / 60)
+    speed = config.SIM_SPEED     # demo clock: 60 means one real minute counts as an hour of order time
+    minutes = max(0.0, (now - placed).total_seconds() / 60) * speed
     stages = _stage_minutes(o["prep_minutes"], o["eta_minutes"])
     status = "PLACED"
     for name in STATUSES:
@@ -644,8 +666,9 @@ def _order_view(conn, o, now: datetime) -> dict:
         "items": [{**i, "line_total": i["unit_price"] * i["quantity"]} for i in items],
         "total": o["total"], "placed_at": o["placed_at"],
         "eta_minutes": o["eta_minutes"],
-        "eta_at": _iso(placed + timedelta(minutes=o["eta_minutes"])),
-        "minutes_since_placed": round(minutes, 1),
+        "eta_at": _iso(placed + timedelta(minutes=o["eta_minutes"] / speed)),   # real clock time
+        "sim_speed": speed,
+        "minutes_since_placed": round(minutes, 1),                                # order time, already scaled
         "minutes_remaining": 0 if cancelled else max(0, math.ceil(o["eta_minutes"] - minutes)),
         "can_cancel": (not cancelled) and status in ("PLACED", "ACCEPTED"),
         "cancelled_at": o["cancelled_at"],

@@ -28,6 +28,31 @@ MAX_QTY_PER_DISH = 50
 ACCEPT_AFTER_MIN = 1
 PREPARE_AFTER_MIN = 3
 
+
+def _parse_speed(raw) -> float:
+    """SIM_SPEED=60 makes the order lifecycle run 60x faster (for demos). Must be a number above 0."""
+    try:
+        speed = float(raw)
+    except (TypeError, ValueError):
+        raise ValueError(f"SIM_SPEED must be a number, got {raw!r}")
+    if not speed > 0 or speed == float("inf"):
+        raise ValueError(f"SIM_SPEED must be above 0, got {raw!r}")
+    return speed
+
+
+# Scales ONLY the order lifecycle clock (PLACED -> DELIVERED). Never the confirmation expiry.
+SIM_SPEED = _parse_speed(os.environ.get("SIM_SPEED", "1"))
+
+# Auth
+TOKEN_TTL_DAYS = 30
+MIN_PASSWORD_LENGTH = 8
+MAX_PASSWORD_LENGTH = 256
+
+# Rate limits: requests per minute per client address. Read at call time, so tests can change them.
+RATE_SIGNUP_PER_MIN = int(os.environ.get("RATE_SIGNUP_PER_MIN", "10"))
+RATE_LOGIN_PER_MIN = int(os.environ.get("RATE_LOGIN_PER_MIN", "20"))
+RATE_EVAL_PER_MIN = int(os.environ.get("RATE_EVAL_PER_MIN", "60"))
+
 # Spice scale in the data is 0..5.
 SPICY_MIN = 4   # 4 and above counts as "spicy"
 MILD_MAX = 1    # 1 and below counts as "mild"

@@ -1,36 +1,11 @@
 """Cart, preview, place, track, cancel: the rules that must hold no matter who calls core."""
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 
 import pytest
 
 from app import config, core, geo
 from app.errors import TwiggyError
-
-T0 = datetime(2026, 1, 5, 12, 0, tzinfo=timezone.utc)
-CLOSED = ["R013", "R026", "R039", "R052", "R065", "R078", "R091", "R104", "R117"]
-
-
-def first_dish(rid: str) -> str:
-    return f"D{(int(rid[1:]) - 1) * 25 + 1:04d}"
-
-
-_n = [0]
-
-
-def mk(conn, **profile):
-    """A new user with a profile. Defaults: nonveg, no allergens, city Bengaluru."""
-    _n[0] += 1
-    uid = core.create_user(conn, f"user{_n[0]}@example.com", "x", now=T0)
-    profile.setdefault("diet", "nonveg")
-    profile.setdefault("city", "Bengaluru")
-    core.set_profile(conn, uid, **profile)
-    return uid
-
-
-def code(fn, *a, **kw):
-    with pytest.raises(TwiggyError) as e:
-        fn(*a, **kw)
-    return e.value.code
+from tests.helpers import CLOSED, T0, code, first_dish, mk
 
 
 # ------------------------------------------------------------------ cart
@@ -336,7 +311,7 @@ def test_budget_is_reported_but_never_blocks(conn):
     u = mk(conn, budget=300)
     cart = core.add_to_cart(conn, u, "D0001")
     assert cart["budget"] == {"amount": 300, "remaining": -43, "over_budget": True}
-    assert any("over your budget" in w for w in cart["warnings"])
+    assert any("over your budget of ₹300" in w for w in cart["warnings"])
     assert core.preview_order(conn, u, now=T0)["budget"]["over_budget"] is True
 
 
