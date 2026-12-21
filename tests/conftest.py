@@ -1,6 +1,12 @@
+import os
+
 import pytest
 
 from app import catalog, db
+
+# The app creates four demo logins on every start (4 deliberately slow password hashes). Almost no test needs them,
+# so they are off by default here; tests/test_no_disk.py switches them on where they are the thing being tested.
+os.environ.setdefault("TWIGGY_DEMO_USERS", "0")
 
 
 @pytest.fixture(scope="session", autouse=True)

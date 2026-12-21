@@ -7,11 +7,10 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /srv
 
-# An unprivileged user for the app, and a folder for the database.
-# (Do not add a VOLUME line: Railway rejects it. The volume is attached in the Railway dashboard.)
-RUN useradd --system --uid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin twiggy \
- && mkdir -p /data \
- && chown twiggy:twiggy /data
+# An unprivileged user for the app.
+# /data is deliberately NOT created here: if a volume is mounted at /data the entrypoint uses it, and if not
+# (Render free tier) the entrypoint falls back to /tmp. Do not add a VOLUME line: Railway rejects it.
+RUN useradd --system --uid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin twiggy
 
 # Dependencies first, so rebuilds that only change code reuse this cached layer.
 COPY requirements.txt .
@@ -26,8 +25,7 @@ COPY web ./web
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh && chmod 0755 /usr/local/bin/docker-entrypoint.sh
 
-# The database lives on the mounted volume, so it survives restarts and redeploys.
-ENV TWIGGY_DB=/data/twiggy.db
+# TWIGGY_DB is chosen by the entrypoint (see docker-entrypoint.sh) unless you set it yourself.
 EXPOSE 8000
 
 ENTRYPOINT ["docker-entrypoint.sh"]

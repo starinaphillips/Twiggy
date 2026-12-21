@@ -37,6 +37,20 @@ text (for example `fish`, which Twiggy has no menu data for: those are kept, blo
 `profile_note`) and any city text (`Bangalore` becomes Bengaluru). Real accounts use `POST /api/auth/signup` and
 `POST /api/auth/login`. Send the token as `Authorization: Bearer <token>`.
 
+## Demo logins
+
+Four accounts are created on every start (and recreated if the database was wiped). They all use the password
+**`twiggy-demo-1234`**. Log in with `POST /api/auth/login` and `{"email": "...", "password": "..."}`.
+
+| Email | Diet | Allergens | City | Budget | What it shows |
+|---|---|---|---|---|---|
+| `alice@twiggy.demo` | veg | peanut | Bengaluru | ₹400 | vegetarian + a real allergen |
+| `bob@twiggy.demo` | nonveg | shellfish | Mumbai | ₹800 | seafood restaurants hide their shellfish dishes |
+| `carol@twiggy.demo` | jain | gluten, milk | Delhi | ₹500 | strictest diet, two alias-style allergens |
+| `dan@twiggy.demo` | eggetarian | fish, sesame seeds | Pune | ₹300 | allergens Twiggy has no data for (noted, never dropped), plus an explicit location |
+
+The password is public, so on a deployment that should not have these accounts set `TWIGGY_DEMO_USERS=0`.
+
 ## MCP server
 
 Endpoint: `/mcp` (and `/mcp/`), Streamable HTTP, stateless, JSON responses, bearer token. Tools: `search_restaurants`,
@@ -59,6 +73,8 @@ based clients can connect. The SDK's localhost-only Host check is off by default
 
 Why a volume: the database is a SQLite file. Without a volume it is erased on every redeploy, which would delete users,
 orders and eval tokens. The app seeds the restaurants only when the database has none, so restarts keep everything.
+(If you forget the volume the app still starts, using `/tmp`, exactly as on Render below; the log then says the disk is
+ephemeral.)
 
 1. **Put the code on GitHub.** Create an empty repository on github.com (no README), then:
    ```powershell
@@ -89,7 +105,22 @@ orders and eval tokens. The app seeds the restaurants only when the database has
 
 The plan price and volume limits change; check <https://railway.com/pricing>.
 
-### Check the deployment
+## Deploy to Render (free plan, no disk)
+
+Render's free plan has **no persistent disk and sleeps after 15 minutes without traffic**. Twiggy still runs: with no
+`/data` folder the container keeps its database in `/tmp/twiggy.db`, and on every start it creates the schema, loads the
+120 restaurants and 3,000 dishes, and recreates the demo logins above. The cost is that **everything else is erased
+on each restart, sleep-and-wake or redeploy**: signups, carts, orders and every token (including eval tokens).
+After a wake-up, request a fresh token. For anything that must not forget, use Railway with a volume (above).
+
+1. Push the repository to GitHub (see Railway step 1).
+2. On render.com: *New → Blueprint*, choose the repository. Render reads `render.yaml` (Docker, free plan,
+   health check `/healthz`).
+3. When asked, enter `LLM_BASE_URL`, `LLM_API_KEY` and `LLM_MODEL` (they are marked "ask me", so they never enter git).
+4. After the deploy, open `https://YOUR-SERVICE.onrender.com/healthz`. The first request after a sleep can take a minute.
+   The commands in "Check the deployment" below work with that address.
+
+## Check the deployment (Railway or Render)
 
 Replace the address with your own domain. These exact commands were run against a local copy of the server.
 
@@ -159,6 +190,7 @@ Inspector versions. The v2 web UI can also be started pre-filled:
 | Symptom | Likely cause and fix |
 |---|---|
 | Deploy log says `Cannot open the database at '/data/twiggy.db'` | The volume is not mounted at `/data`, or is not writable. Mount it at `/data`. If it still fails, set the variable `RAILWAY_RUN_UID=0`. |
+| Deploy log says `no /data volume found, so the database is /tmp/twiggy.db` | There is no volume, so data is erased on every restart. On Railway attach one at `/data` (step 3). On Render free this is expected. |
 | Health check fails and the deploy is rolled back | Open the deploy logs; the first error line explains it. `/healthz` returns 503 if the database is unreachable or empty. |
 | Tokens stop working after every deploy | The volume is missing, so the database was recreated. Attach it (step 3). |
 | `401` on `/mcp` | Missing `Authorization: Bearer ...`, or the token is from another deployment. |
@@ -171,7 +203,7 @@ Run it with Docker locally (optional):
 ## Configuration
 
 See [`.env.example`](.env.example) for every variable (`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `SIM_SPEED`,
-`TWIGGY_DB`, `PORT`, rate limits, `MCP_ALLOWED_HOSTS`). Never commit real values.
+`TWIGGY_DB`, `PORT`, rate limits, `MCP_ALLOWED_HOSTS`, `TWIGGY_DEMO_USERS`). Never commit real values.
 
 ## AI usage log
 

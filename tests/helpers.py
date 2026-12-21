@@ -1,5 +1,7 @@
 """Shared test helpers (not a test module)."""
+import shutil
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 
@@ -8,6 +10,14 @@ from app.errors import TwiggyError
 
 T0 = datetime(2026, 1, 5, 12, 0, tzinfo=timezone.utc)
 CLOSED = ["R013", "R026", "R039", "R052", "R065", "R078", "R091", "R104", "R117"]
+
+def find_sh():
+    """A POSIX shell for testing shell scripts: on PATH, or the one that ships with Git for Windows."""
+    for candidate in (shutil.which("sh"), r"C:\Program Files\Git\usr\bin\sh.exe", r"C:\Program Files\Git\bin\sh.exe"):
+        if candidate and Path(candidate).exists():
+            return candidate
+    return None
+
 
 _n = [0]
 

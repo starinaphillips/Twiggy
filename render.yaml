@@ -1,0 +1,24 @@
+# Render Blueprint: Render reads this file when you create a "Blueprint" from the repository.
+# FREE PLAN WARNING: no persistent disk, and the service sleeps after 15 minutes without traffic.
+# The database lives in /tmp and is recreated (restaurants + demo logins) on every start.
+# Users, orders and eval tokens created while it was running are lost on each restart. See README.
+services:
+  - type: web
+    name: twiggy-genie
+    runtime: docker
+    plan: free
+    region: singapore            # closest to India; others: oregon, ohio, virginia, frankfurt
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /healthz
+    envVars:
+      # PORT is provided by Render; the Dockerfile reads it. TWIGGY_DB is not set on purpose:
+      # with no /data disk the container falls back to /tmp/twiggy.db.
+      - key: SIM_SPEED
+        value: "1"
+      - key: LLM_BASE_URL
+        sync: false              # you type the value in the Render dashboard; it is never stored in git
+      - key: LLM_API_KEY
+        sync: false
+      - key: LLM_MODEL
+        sync: false

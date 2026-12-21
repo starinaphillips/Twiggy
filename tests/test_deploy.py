@@ -12,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import catalog, config, db
+from tests.helpers import find_sh
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -127,7 +128,8 @@ def test_dockerfile_reads_port_uses_volume_path_and_runs_the_entrypoint():
     d = read("Dockerfile")
     assert d.splitlines()[0] == "FROM python:3.13-slim"
     assert "${PORT:-8000}" in d and "0.0.0.0" in d and "exec uvicorn" in d
-    assert "ENV TWIGGY_DB=/data/twiggy.db" in d
+    # the database location is chosen at start-up by the entrypoint, so a missing /data (no disk) cannot break the image
+    assert "ENV TWIGGY_DB" not in d and "mkdir -p /data" not in d
     assert 'ENTRYPOINT ["docker-entrypoint.sh"]' in d
     assert "useradd" in d and "--workers" not in d
     assert not re.search(r"^\s*VOLUME\b", d, re.M), "Railway rejects the VOLUME keyword"
@@ -150,15 +152,16 @@ def test_entrypoint_script_is_valid_and_has_unix_line_endings():
     text = raw.decode("utf-8")
     assert "set -e" in text and 'exec setpriv --reuid=twiggy' in text and 'exec "$@"' in text
     assert "TWIGGY_DB" in text
-    sh = shutil.which("sh")
-    if sh:
-        assert subprocess.run([sh, "-n", str(ROOT / "docker-entrypoint.sh")]).returncode == 0   # syntax check
+    sh = find_sh()
+    if sh:                                                    # syntax check, when a POSIX shell is installed
+        assert subprocess.run([sh, "-n", str(ROOT / "docker-entrypoint.sh")]).returncode == 0
 
 
-@pytest.mark.skipif(not shutil.which("sh") or (getattr(os, "geteuid", lambda: 1)() == 0), reason="needs sh and a non-root user")
+@pytest.mark.skipif(find_sh() is None or (getattr(os, "geteuid", lambda: 1)() == 0), reason="needs sh and a non-root user")
 def test_entrypoint_runs_the_command_it_is_given(tmp_path):
-    env = {**os.environ, "TWIGGY_DB": str(tmp_path / "vol" / "t.db")}
-    r = subprocess.run([shutil.which("sh"), str(ROOT / "docker-entrypoint.sh"), "echo", "started ok"],
+    env = {**os.environ, "TWIGGY_DB": (tmp_path / "vol" / "t.db").as_posix(),
+           "PATH": str(Path(find_sh()).parent) + os.pathsep + os.environ.get("PATH", "")}
+    r = subprocess.run([find_sh(), str(ROOT / "docker-entrypoint.sh"), "echo", "started ok"],
                        capture_output=True, text=True, env=env)
     assert r.returncode == 0 and "started ok" in r.stdout
 

@@ -10,7 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import api, catalog, config, db, mcp_server
+from . import api, catalog, config, db, demo, mcp_server
 from .errors import TwiggyError, http_status
 
 mcp_gateway = mcp_server.McpGateway()
@@ -19,14 +19,17 @@ mcp_gateway = mcp_server.McpGateway()
 log = logging.getLogger("uvicorn.error")
 
 
-def prepare_database() -> tuple[int, int, bool]:
-    """On every start: make sure the folder and schema exist, and seed the catalogue only if it is empty."""
+def prepare_database() -> tuple[int, int, bool, list[str]]:
+    """On every start: make sure the folder and schema exist, seed the catalogue only if it is empty, and
+    (re)create the demo logins from the README. Nothing here deletes or overwrites users, carts or orders."""
     try:
         db.ensure_parent_dir()
         conn = db.connect()
         try:
             db.init_db(conn)
-            return catalog.seed_if_empty(conn, force=os.environ.get("TWIGGY_RESEED") == "1")
+            restaurants, dishes, seeded = catalog.seed_if_empty(conn, force=os.environ.get("TWIGGY_RESEED") == "1")
+            created = demo.ensure_demo_users(conn) if demo.enabled() else []
+            return restaurants, dishes, seeded, created
         finally:
             conn.close()
     except (sqlite3.OperationalError, OSError) as e:
@@ -37,9 +40,9 @@ def prepare_database() -> tuple[int, int, bool]:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    restaurants, dishes, seeded = prepare_database()
-    log.info("Database %s: %d restaurants, %d dishes (%s)", config.DB_PATH, restaurants, dishes,
-             "seeded now" if seeded else "kept as it was")
+    restaurants, dishes, seeded, demo_created = prepare_database()
+    log.info("Database %s: %d restaurants, %d dishes (%s); demo logins created: %d", config.DB_PATH, restaurants,
+             dishes, "seeded now" if seeded else "kept as it was", len(demo_created))
     # A fresh MCP server per app start (its session manager can only be started once).
     mcp_app = mcp_server.make_inner_app(mcp_server.build_server())
     async with mcp_app.router.lifespan_context(mcp_app):
