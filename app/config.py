@@ -1,8 +1,54 @@
-"""Settings read from environment variables (see .env.example)."""
+"""Settings read from environment variables (see .env.example).
+
+If a `.env` file exists next to the `app` folder (or at the path in TWIGGY_ENV_FILE) it is read first, so a local run
+needs no `$env:` lines. Real environment variables always win over the file, and no value is ever logged."""
+import logging
 import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def parse_env_text(text: str) -> dict[str, str]:
+    """KEY=value lines. Supports `export KEY=...`, # comments, and 'single' or "double" quotes."""
+    out = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].lstrip()
+        key, sep, value = line.partition("=")
+        key, value = key.strip(), value.strip()
+        if not sep or not key or not key.replace("_", "").isalnum():
+            continue
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        elif " #" in value:
+            value = value.split(" #", 1)[0].rstrip()
+        out[key] = value
+    return out
+
+
+def load_env_file(path=None) -> int:
+    """Copy settings from the .env file into os.environ WITHOUT replacing variables that are already set.
+    Returns how many were added. Logs only that count, never a name or a value."""
+    path = Path(path or os.environ.get("TWIGGY_ENV_FILE") or ROOT / ".env")
+    try:
+        text = path.read_text(encoding="utf-8-sig")       # -sig: PowerShell's Out-File writes a BOM
+    except OSError:
+        return 0
+    added = 0
+    for key, value in parse_env_text(text).items():
+        if key not in os.environ:
+            os.environ[key] = value
+            added += 1
+    if added:
+        logging.getLogger("uvicorn.error").info("Loaded %d setting(s) from the .env file", added)
+    return added
+
+
+load_env_file()
 
 # Where the SQLite file lives. Swap for Postgres later by changing db.py only.
 DB_PATH = os.environ.get("TWIGGY_DB", str(ROOT / "twiggy.db"))

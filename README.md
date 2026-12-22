@@ -14,6 +14,14 @@ py -3.13 -m venv .venv            # any Python 3.10+ works; the Docker image use
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8000
 ```
 
+Settings can live in a local `.env` file (copy `.env.example`; `.env` is git-ignored). It is read at startup, real
+environment variables win over it, and its values are never logged. Then the app is just:
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8000
+start http://localhost:8000/
+```
+
 Open <http://localhost:8000/healthz>. On the first start the database (`./twiggy.db`) is created and filled with the
 120 restaurants and 3,000 dishes from `data/raw/`.
 

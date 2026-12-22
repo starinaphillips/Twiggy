@@ -1,8 +1,12 @@
 import os
 
-import pytest
+# A developer's real .env (with a real key) must never leak into the tests: point the loader at nothing BEFORE
+# anything imports app.config. tests/test_env_file.py tests the loader with explicit paths.
+os.environ.setdefault("TWIGGY_ENV_FILE", os.devnull)
 
-from app import catalog, db
+import pytest  # noqa: E402
+
+from app import catalog, db  # noqa: E402
 
 # The app creates four demo logins on every start (4 deliberately slow password hashes). Almost no test needs them,
 # so they are off by default here; tests/test_no_disk.py switches them on where they are the thing being tested.
