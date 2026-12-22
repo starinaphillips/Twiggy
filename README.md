@@ -56,7 +56,8 @@ needs the first three; everything else has a default. Real environment variables
 ```
 
 The agent tests use a scripted fake model, so they check the gate, the tools and the event stream, not how a real
-model words things. The 44 `slow` tests were not run for this README; their result is **TO FILL IN after running them**.
+model words things. On 2026-12-22 the full suite including the 44 `slow` tests ran: 577 tests, all passed. (`tests/test_encoding.py` had
+correctly flagged a BOM and CRLF line endings in `evals/results/guardrails-full.txt`; both were fixed before that run.)
 
 ### Model settings and token use
 
