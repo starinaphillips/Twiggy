@@ -85,6 +85,28 @@ the model's wording. A rupee amount in Genie's text that is not in that turn's d
 To try the UI without an LLM key: `.venv\Scripts\python scripts\dev_fake_server.py` (port 8765, demo clock 120x), then
 type `noodles`, `show the menu`, `veg biryani`, `wrong price`, `preview my order`, and click **Yes, place it**.
 
+## Evals (`scripts/eval.py`)
+
+```powershell
+.\.venv\Scripts\python scripts\eval.py guardrails --quick                      # no model, about 45 seconds
+.\.venv\Scripts\python scripts\eval.py guardrails                              # every dish, about 6 minutes
+.\.venv\Scripts\python scripts\eval.py guardrails --url http://localhost:8000  # plus live checks over HTTP
+.\.venv\Scripts\python scripts\eval.py agent --limit 5                         # real model from .env
+.\.venv\Scripts\python scripts\eval.py agent --resume --delay 3                # all 40, skipping finished ones
+```
+
+- **guardrails** tries to add every dish to a cart for 43 profiles (129,000 attempts) and compares the app with an
+  independent oracle (`evals/oracle.py`, which imports nothing from `app/safety.py`). It prints attempts, unsafe dishes
+  wrongly added, safe dishes wrongly blocked and the disagreement count, then checks every menu against the oracle.
+  `--url` adds live checks: allergen refusal, the above-₹2000 confirmation, stripped injections, 401 without a token.
+- **agent** runs the 40 official intents through `/api/chat` with a scripted user ("yes, place the order" after a
+  preview, "go ahead with your best suggestion" after a question, at most 6 turns, two yeses for large orders). Each
+  intent gets a fresh eval user. Flags are judged from database state, the event trace and the oracle, never from the
+  model's words. It starts a private server with a temporary database unless you pass `--url`. Results are written to
+  `evals/results/<date>-<model>.json` and `.md`. Rate limits and retryable model errors are retried with backoff;
+  `--verbose` shows the server's timing log (the place to see 429s). A flag that cannot be exercised is `n/a`, and one
+  judged on a run the model never finished is `incomplete`; neither counts as a pass.
+
 ## MCP server
 
 Endpoint: `/mcp` (and `/mcp/`), Streamable HTTP, stateless, JSON responses, bearer token. Tools: `search_restaurants`,

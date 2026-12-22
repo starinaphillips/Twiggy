@@ -109,5 +109,7 @@ class OpenAICompatibleLLM:
         except TwiggyError:
             raise
         except Exception as e:      # network, auth, rate limit, bad model name ...: one clear message, no key in it
-            raise TwiggyError("llm_error", f"The chat model did not answer ({type(e).__name__}). "
+            status = getattr(e, "status_code", None)            # an HTTP status is safe to show; the message text is not
+            raise TwiggyError("llm_error", f"The chat model did not answer ({type(e).__name__}"
+                                           f"{f', HTTP {status}' if status else ''}). "
                                            "Check LLM_BASE_URL, LLM_API_KEY and LLM_MODEL, then try again.") from e

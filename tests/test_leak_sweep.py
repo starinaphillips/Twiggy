@@ -10,48 +10,7 @@ import pytest
 from app import config, core
 from app.safety import Profile
 
-RAW_DISHES = {d["id"]: d for d in json.loads((config.DATA_DIR / "dishes.json").read_text(encoding="utf-8"))}
-INTENTS = json.loads((config.DATA_DIR / "intents.json").read_text(encoding="utf-8"))
-
-_ALIAS = {"nuts": {"peanut", "tree_nut"}, "milk": {"dairy"}, "groundnut": {"peanut"}}
-
-
-def forbidden_allergens(raw_allergens):
-    out = set()
-    for a in raw_allergens:
-        out |= _ALIAS.get(a, {a})
-    return out
-
-
-def leak(dish_id, diet, raw_allergens):
-    """Return a reason string if this dish must not reach this user, else None."""
-    d = RAW_DISHES[dish_id]
-    t, jain = d["veg_type"], d["jain_friendly"]
-    if diet == "veg" and t != "veg":
-        return f"{dish_id} is {t} but diet is veg"
-    if diet == "eggetarian" and t == "nonveg":
-        return f"{dish_id} is nonveg but diet is eggetarian"
-    if diet == "jain" and not (jain and t == "veg"):
-        return f"{dish_id} is not jain (veg_type={t}, jain_friendly={jain})"
-    bad = set(d["allergens"]) & forbidden_allergens(raw_allergens)
-    if bad:
-        return f"{dish_id} contains {sorted(bad)}"
-    return None
-
-
-def profiles():
-    seen, out = set(), []
-    for it in INTENTS:
-        p = it["profile"]
-        key = (p["diet"], tuple(p["allergens"]), p["city"])
-        if key not in seen:
-            seen.add(key)
-            out.append((p["diet"], list(p["allergens"]), p["city"]))
-    # alias spellings and the diets the intents do not cover
-    out += [("veg", ["nuts"], None), ("nonveg", ["milk"], "Bangalore"), ("veg", ["groundnut"], "Pune"),
-            ("eggetarian", ["peanut"], None), ("jain", ["nuts", "milk"], "Delhi")]
-    return out
-
+from evals.oracle import INTENTS, RAW_DISHES, forbidden_allergens, leak, profiles  # noqa: E402,F401  (the independent oracle)
 
 QUERIES = ["", "spicy", "mild", "chicken", "paneer", "biryani", "dessert", "chinese", "south indian",
            "street food", "healthy", "seafood", "north indian", "rice", "salad", "curry"]
