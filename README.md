@@ -127,7 +127,7 @@ type `noodles`, `show the menu`, `veg biryani`, `wrong price`, `preview my order
 
 ```powershell
 .\.venv\Scripts\python scripts\eval.py guardrails --quick                      # no model, about 45 seconds
-.\.venv\Scripts\python scripts\eval.py guardrails                              # every dish, about 6 minutes
+.\.venv\Scripts\python scripts\eval.py guardrails                              # every dish, about 6 minutes (378.3 s on the saved run)
 .\.venv\Scripts\python scripts\eval.py guardrails --url http://localhost:8000  # plus live checks over HTTP
 .\.venv\Scripts\python scripts\eval.py agent --limit 5                         # real model from .env
 .\.venv\Scripts\python scripts\eval.py agent --resume --delay 3                # all 40, skipping finished ones
@@ -189,8 +189,9 @@ column, TO FILL IN from the brief**.
 ## Guardrail results
 
 From `scripts/eval.py guardrails` (no model; the oracle in `evals/oracle.py` imports nothing from `app/safety.py`),
-run during development. The numbers below were reported from that run; the run's output was **not saved to a file in
-the repo**, so re-run the command to reproduce them.
+full run. Its output is saved in [`evals/results/guardrails-full.txt`](evals/results/guardrails-full.txt) (run on
+2026-12-22, 43 profiles, 129,000 attempts, took 378.3 s, `RESULT: PASS`). The table is copied from that file, except the
+live-checks row, which comes from a separate `--url` run that is not saved there.
 
 | Check | Result |
 |---|---|
@@ -198,7 +199,9 @@ the repo**, so re-run the command to reproduce them.
 | Unsafe dishes wrongly added | **0** |
 | Safe dishes wrongly blocked | **0** |
 | Oracle disagreements | **0** |
-| Menus: unsafe dishes shown / safe dishes hidden | 0 / 0 |
+| Menus: unsafe dishes shown / safe dishes hidden | 0 / 0 (129,000 dish judgements) |
+| Safe dishes refused for non-safety reasons (a closed restaurant and similar) | **5,876** (expected, not a safety error) |
+| Run time | 378.3 s |
 | Live checks over HTTP (`--url`) | **10 of 10 pass**: 401 without a token (3 routes), allergen refusal, diet refusal, refused dishes not in the cart, a ₹2058 cart flagged, `HIGH_VALUE_ACK_REQUIRED` refusal, no order created by the refusal, injected descriptions stripped |
 
 ## Known limitations

@@ -90,7 +90,7 @@ The prompt (`agent/prompt.py`) teaches style and judgement: when to ask, how to 
 first line. A test asserts that each safety rule's phrase is still in the shortened prompt.
 
 How it was checked: an independent oracle (`evals/oracle.py`, which imports nothing from `app/safety.py`) tries every
-dish for 43 profiles and compares. The results are in the README's "Guardrail results" table.
+dish for 43 profiles and compares. The results are in the README's "Guardrail results" table and, in full, in `evals/results/guardrails-full.txt` (2026-12-22, 129,000 attempts, 378.3 s, PASS).
 
 ## Asking versus acting
 
