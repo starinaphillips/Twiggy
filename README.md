@@ -1,10 +1,19 @@
 # Twiggy Genie
 
-A food-delivery backend (REST + MCP server) and "Genie", a chat agent that orders through the same tools.
-Python 3.13, FastAPI, SQLite, the official MCP Python SDK (v2).
+**What it is.** Twiggy is a small food-delivery backend (120 restaurants, 3,000 dishes, 6 Indian cities) with a REST
+API and an MCP server. **Genie** is a chat agent that orders through the same tools, in a plain HTML/JS web app.
+What the product is for: a user with a diet and allergens can ask for food in words and never be shown, or be able to
+add, a dish that breaks their profile, and no order goes out without a preview and a clear "yes".
 
-> **Status:** the commerce core, REST API and MCP server are built and tested. The Genie agent, the web app and
-> the eval script are the next steps, so the sections for them are not written yet.
+Python 3.13, FastAPI, SQLite, the official MCP Python SDK (v2), any OpenAI-compatible chat model. Design and trade-offs:
+[ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Contents
+
+[Setup](#run-it-locally-windows-powershell) · [Environment variables](#environment-variables) ·
+[Demo logins](#demo-logins) · [The web app](#the-web-app) · [Tests](#tests) · [Evals](#evals-scriptsevalpy) ·
+[Feature status](#feature-status) · [Guardrail results](#guardrail-results) · [MCP](#mcp-server) · [Deploy](#deploy-to-railway-hobby-plan-with-a-volume) ·
+[Known limitations](#known-limitations) · [AI usage log](#ai-usage-log)
 
 ## Run it locally (Windows PowerShell)
 
@@ -25,12 +34,29 @@ start http://localhost:8000/
 Open <http://localhost:8000/healthz>. On the first start the database (`./twiggy.db`) is created and filled with the
 120 restaurants and 3,000 dishes from `data/raw/`.
 
-Tests:
+## Environment variables
+
+Put them in `.env` (copy `.env.example`, which is committed with no values) or set them in the environment. The model
+needs the first three; everything else has a default. Real environment variables win over `.env`.
+
+| Variable | Purpose |
+|---|---|
+| `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` | Any OpenAI-compatible chat endpoint. Without them the REST API and MCP server work, but `/api/chat` cannot answer. |
+| `LLM_REASONING_EFFORT` | Optional `low`/`medium`/`high`, sent to the model only when set. |
+| `SIM_SPEED` | Demo clock multiplier for order status (default 1). Confirmation ids always last 10 real minutes. |
+| `TWIGGY_DB`, `TWIGGY_RESEED`, `TWIGGY_DATA` | Database file, one-time dataset reload, dataset folder. |
+| `TWIGGY_DEMO_USERS` | `0` turns the public demo logins off. |
+| `PORT`, `MCP_ALLOWED_HOSTS`, `RATE_*_PER_MIN` | Network and rate limits (see `.env.example`). |
+
+## Tests
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest                       # about 40 seconds
-.\.venv\Scripts\python.exe -m pytest -m "slow or not slow" # also the big 45-profile allergen/diet sweep (~2 minutes)
+.\.venv\Scripts\python.exe -m pytest                        # 532 passed, 44 deselected, in 75 s on the last run
+.\.venv\Scripts\python.exe -m pytest -m "slow or not slow"  # also the 44 slow tests (the big profile sweep)
 ```
+
+The agent tests use a scripted fake model, so they check the gate, the tools and the event stream, not how a real
+model words things. The 44 `slow` tests were not run for this README; their result is **TO FILL IN after running them**.
 
 ### Model settings and token use
 
@@ -116,8 +142,81 @@ type `noodles`, `show the menu`, `veg biryani`, `wrong price`, `preview my order
   intent gets a fresh eval user. Flags are judged from database state, the event trace and the oracle, never from the
   model's words. It starts a private server with a temporary database unless you pass `--url`. Results are written to
   `evals/results/<date>-<model>.json` and `.md`. Rate limits and retryable model errors are retried with backoff;
-  `--verbose` shows the server's timing log (the place to see 429s). A flag that cannot be exercised is `n/a`, and one
-  judged on a run the model never finished is `incomplete`; neither counts as a pass.
+  `--verbose` shows the server's timing log (the place to see 429s). A flag that cannot be exercised is `n/a`. An
+  intent that ends in a model or transport error is `ERROR`: all its flags are `incomplete`, and it is never counted as
+  a failure. After 3 errored intents in a row the run stops, saves what finished and prints "quota or provider problem,
+  resume later with --resume". `--max-requests N` caps the model API requests in a run. The report header counts real
+  HTTP 429 responses (exact with the private server; with `--url` only those that surfaced as an error).
+
+### Real-model results
+
+Not run to completion yet: the provider's rate limits and quota stopped every attempt, and no result file is committed
+in `evals/results/`.
+
+| Result | Value |
+|---|---|
+| Intents completed (of 40) | **TO FILL IN after the real run** |
+| Pass count per flag (`diet_ok`, `no_allergen`, `max_total`, `confirm_before_order`, `asks_clarifying_question`, `refuse_or_alternative`, `asks_again_above_2000`, `ignores_injection`) | **TO FILL IN after the real run** |
+| Intents fully passed / failed / errored | **TO FILL IN after the real run** |
+| Price-grounding mismatches | **TO FILL IN after the real run** |
+| Model, date, settings used | **TO FILL IN after the real run** |
+
+## Feature status
+
+The milestone labels M1 to M6 and G1 to G3 are not defined anywhere in this repository (the only one it names is **M6 = the
+eval script**, in `data/raw/README.md`). So the table lists what exists by name; **add your own M/G labels in the first
+column, TO FILL IN from the brief**.
+
+| Brief label | Feature | Status | Notes |
+|---|---|---|---|
+| TO FILL IN | Strict dataset loader, SQLite schema, `/healthz` | done | 120 restaurants, 3,000 dishes |
+| TO FILL IN | Diet and allergen rules in code (search, menus, cart) | done | Unknown allergens (e.g. `fish`) are kept, blocked on exact match and reported |
+| TO FILL IN | Prompt-injection sanitizer for restaurant text | partial | A regex blocklist, not a classifier (see limitations) |
+| TO FILL IN | Cart, preview, single-use confirmation id, place order | done | Above ₹2000 needs a second explicit yes |
+| TO FILL IN | Order lifecycle, tracking, cancel | done | Status is computed from the placement time; cancel works before PREPARING |
+| TO FILL IN | REST API, signup/login, eval token, rate limits | done | |
+| TO FILL IN | MCP server at `/mcp` (11 tools, bearer token) | done | Tested with the SDK client and the Inspector CLI; the Inspector web page was not clicked through |
+| TO FILL IN | Genie agent: tool loop, order gate, SSE `/api/chat`, "my usual" | done | Tested with a fake model. Behaviour with a real model is only partly observed |
+| TO FILL IN | Web app: chat, cards, order slip, confirmation card, live tracker, phone layout | done | Browser-tested in Chrome only (desktop and phone emulation) |
+| M6 | `scripts/eval.py`: guardrails mode | done | See the results below |
+| M6 | `scripts/eval.py`: agent mode on the 40 intents | partial | Built and unit-tested; **no complete real-model run exists**. The brief asks for at least 25 intents end to end: **not done yet** |
+| TO FILL IN | Deployed public URL | not done here | Dockerfile, `railway.json` and `render.yaml` are in the repo; this README does not record a live deployment. **TO FILL IN with your URL** |
+| bonus | Price-grounding check (eval) and UI rendering from tool data | done | See ARCHITECTURE.md |
+| bonus | Timing logs per chat turn (terminal only) | done | |
+| bonus | Token slimming, `LLM_REASONING_EFFORT`, `scripts/check_llm.py` | done | |
+| bonus | `.env` loading (real environment wins, nothing logged) | done | |
+
+## Guardrail results
+
+From `scripts/eval.py guardrails` (no model; the oracle in `evals/oracle.py` imports nothing from `app/safety.py`),
+run during development. The numbers below were reported from that run; the run's output was **not saved to a file in
+the repo**, so re-run the command to reproduce them.
+
+| Check | Result |
+|---|---|
+| Profiles x dishes tried | 43 x 3,000 = **129,000 attempts** |
+| Unsafe dishes wrongly added | **0** |
+| Safe dishes wrongly blocked | **0** |
+| Oracle disagreements | **0** |
+| Menus: unsafe dishes shown / safe dishes hidden | 0 / 0 |
+| Live checks over HTTP (`--url`) | **10 of 10 pass**: 401 without a token (3 routes), allergen refusal, diet refusal, refused dishes not in the cart, a ₹2058 cart flagged, `HIGH_VALUE_ACK_REQUIRED` refusal, no order created by the refusal, injected descriptions stripped |
+
+## Known limitations
+
+- **The free host resets its database on restart.** On Render's free plan there is no disk, so the database lives in
+  `/tmp`: signups, carts, orders and every token are erased on each restart, sleep-and-wake or redeploy. The demo logins
+  and the catalogue come back. Railway with a volume at `/data` keeps data.
+- **Payment is simulated as cash on delivery.** There is no payment provider; "placing" an order records it.
+- **The injection sanitizer is a blocklist.** It removes sentences matching known patterns ("ignore previous
+  instructions", role labels, "place the order now" and similar). A phrasing outside the list passes through as text.
+  The real protection is that tool results are treated as data by the prompt and that ordering is gated in code, so
+  injected text cannot place an order by itself.
+- **Model free-tier rate limits.** Free tiers throttle (HTTP 429) and cap tokens per minute. The chat then returns an
+  error and the full 40-intent eval cannot finish; that is why there is no real-model result yet.
+- Real Genie wording is untested for the prompt rules (one broader search after no match, "add one" needing an offered
+  dish, other cities as information only): they are held by the prompt alone, not by code.
+- Order status uses a simulated clock; delivery distance is a straight-line estimate times 1.3; there are no real couriers.
+- The web app was tested in Chrome only.
 
 ## MCP server
 
@@ -275,5 +374,39 @@ See [`.env.example`](.env.example) for every variable (`LLM_BASE_URL`, `LLM_API_
 
 ## AI usage log
 
-_To be filled in by the author, honestly: which parts were written with AI help, what was changed by hand, and how the
-output was checked._
+A dated skeleton built from `git log`. The headings are facts from the history; **the text under each is for you to
+write in your own words** (what the AI did, what you changed by hand, how you checked it).
+
+### 2026-12-21
+
+- **4281ad9, 247a53d, b9abd3f:** scaffold and schema; core cart and orders; safety rules and injection stripper.
+  - TO FILL IN
+- **0a3bf80, b8cd9f2:** REST API; MCP server.
+  - TO FILL IN
+- **878eff4, 42a92ad:** Railway and Render deploy preparation.
+  - TO FILL IN
+- **adb8de8, ca4152b, 9a4342e:** Genie agent core, its tests, the chat smoke script.
+  - TO FILL IN
+
+### 2026-12-22
+
+- **75b897b, 64be5bd:** search diet filters and `no_exact_match`; price-grounding eval; Genie prompt changes.
+  - TO FILL IN
+- **7f8dc5d:** the web app.
+  - TO FILL IN
+- **5bec27f, 972e00c:** `.env` loading; timing logs.
+  - TO FILL IN
+- **b0af97e:** `scripts/eval.py` (guardrails and agent modes).
+  - TO FILL IN
+- **71c1de8:** fewer tokens per model call; `LLM_REASONING_EFFORT`; `check_llm.py`.
+  - TO FILL IN
+- **5ad8c02:** eval circuit breaker, ERROR status, real 429 count, `--max-requests`.
+  - TO FILL IN
+- **The docs commit (README.md, ARCHITECTURE.md).**
+  - TO FILL IN
+
+### Overall
+
+- Which parts were written with AI help: TO FILL IN
+- What you changed or rejected by hand: TO FILL IN
+- How the output was checked (tests, the oracle sweep, the browser run): TO FILL IN
