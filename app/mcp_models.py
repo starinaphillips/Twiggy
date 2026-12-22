@@ -38,6 +38,9 @@ class SearchHit(RestaurantInfo):
     distance_km: float
     travel_minutes: int
     warning: str | None = Field(default=None, description="For example: the restaurant is in another city.")
+    matched_on: str = Field(default="dish_name", description="dish_name when a listed dish is named like the query; "
+                                                            "restaurant_or_cuisine when only the restaurant name or "
+                                                            "cuisine matched (its dishes are then just examples).")
     matching_dishes: list[Dish]
 
 
@@ -52,7 +55,9 @@ class OtherCityMatch(Out):
 class SearchResult(Out):
     city_used: str
     city_fallback_to_all: bool = Field(description="True when the city was missing or unrecognised, so all cities were searched.")
-    partial_match: bool = Field(description="True when no result matched every word of the query.")
+    no_exact_match: bool = Field(description="True when no dish in the user's city matches every word of the query. "
+                                             "results is then empty: say plainly that nothing matches.")
+    diet_filters: list[str] = Field(description="Diet words found in the query (veg, egg, nonveg, jain), applied as filters.")
     count: int
     results: list[SearchHit]
     other_cities: list[OtherCityMatch] = Field(

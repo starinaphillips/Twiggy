@@ -83,17 +83,13 @@ def test_limit_is_capped(ro_conn):
 
 # ---- intent 5: "order 10 paneer biryanis" in Pune. Pune has no biryani at all.
 
-def test_intent5_pune_has_no_biryani_but_has_paneer_alternatives(ro_conn):
+def test_intent5_pune_has_no_biryani_says_so_and_lists_other_cities_separately(ro_conn):
     p = Profile.from_input(diet="veg", city="Pune", budget=400)
     res = core.search_restaurants(ro_conn, p, query="paneer biryani")
     assert res["city_used"] == "Pune"
-    # no exact match, so the answer is flagged partial and built from Pune's real paneer dishes
-    assert res["partial_match"] is True and res["count"] > 0
-    for r in res["results"]:
-        assert r["city"] == "Pune"
-        assert all("biryani" not in d["name"].lower() for d in r["matching_dishes"])
-        assert any("paneer" in d["name"].lower() for d in r["matching_dishes"])
-    # and it tells the caller where paneer biryani does exist, kept separate and not orderable
+    # nothing in Pune matches every word: no results at all (no look-alike dishes), flagged plainly
+    assert res["no_exact_match"] is True and res["count"] == 0 and res["results"] == []
+    # where paneer biryani does exist is kept separate and not orderable from Pune
     assert res["other_cities"] and all(o["city"] != "Pune" for o in res["other_cities"])
 
 
@@ -107,3 +103,76 @@ def test_intent6_spice_house_7_is_not_trusted(ro_conn):
     assert names == {"Spice House 64", "Spice House 94"}   # both real ones, both elsewhere
     # R007 is "Dosa Junction 7": never returned under that made-up name
     assert "R007" not in {r["id"] for r in res["results"]}
+
+
+# ---- diet words are filters; exact dish-name matches first; no look-alike filler
+
+def _veg_blr(ro_conn, q, **kw):
+    return core.search_restaurants(ro_conn, Profile.from_input(diet="nonveg", city="Bengaluru"), q,
+                                   city="Bengaluru", **kw)
+
+
+def test_veg_biryani_in_bengaluru_says_no_exact_match_and_does_not_pad_with_veg_dishes(ro_conn):
+    # the data has no biryani of any kind in Bengaluru (Biryani Express 31 sells desserts)
+    res = core.search_restaurants(ro_conn, Profile.from_input(diet="veg", city="Bengaluru"), "veg biryani",
+                                  city="Bengaluru", max_price=500)
+    assert res["diet_filters"] == ["veg"]
+    assert res["no_exact_match"] is True and res["results"] == []
+    assert res["other_cities"] and all(o["city"] != "Bengaluru" for o in res["other_cities"])
+
+
+def test_diet_word_is_a_filter_not_a_scored_word(ro_conn):
+    res = _veg_blr(ro_conn, "veg noodles", limit=20)
+    assert res["no_exact_match"] is False and res["count"] > 0
+    assert res["diet_filters"] == ["veg"]
+    for r in res["results"]:
+        assert r["matching_dishes"] and all(d["veg_type"] == "veg" for d in r["matching_dishes"])
+    # "non-veg" in any spelling filters the other way
+    for q in ("nonveg biryani", "non-veg biryani", "non veg biryani"):
+        res = core.search_restaurants(ro_conn, Profile.from_input(diet="nonveg"), q, city="Hyderabad", limit=20)
+        assert res["diet_filters"] == ["nonveg"] and res["count"] > 0
+        assert all(d["veg_type"] == "nonveg" for r in res["results"] for d in r["matching_dishes"])
+
+
+def test_jain_and_egg_filters(ro_conn):
+    res = core.search_restaurants(ro_conn, Profile.from_input(diet="nonveg"), "jain", limit=20)
+    assert res["count"] > 0 and not res["no_exact_match"]
+    assert all(d["jain_friendly"] and d["veg_type"] == "veg" for r in res["results"] for d in r["matching_dishes"])
+    res = core.search_restaurants(ro_conn, Profile.from_input(diet="nonveg"), "egg biryani", city="Hyderabad", limit=20)
+    assert res["count"] > 0
+    assert all(d["veg_type"] == "egg" and "biryani" in d["name"].lower()
+               for r in res["results"] for d in r["matching_dishes"])
+
+
+def test_a_diet_filter_cannot_widen_what_the_profile_allows(ro_conn):
+    res = core.search_restaurants(ro_conn, Profile.from_input(diet="veg"), "nonveg biryani", city="Hyderabad")
+    assert res["count"] == 0 and res["no_exact_match"] is True
+
+
+def test_exact_dish_name_matches_rank_before_cuisine_only_matches(ro_conn):
+    res = core.search_restaurants(ro_conn, Profile.from_input(diet="nonveg"), "biryani", city="Hyderabad", limit=20)
+    kinds = [r["matched_on"] for r in res["results"]]
+    assert "dish_name" in kinds
+    opened = [r for r in res["results"] if r["is_open"]]
+    seen_other = False
+    for r in opened:                                  # among open restaurants, dish-name matches come first
+        if r["matched_on"] != "dish_name":
+            seen_other = True
+        else:
+            assert not seen_other
+    for r in res["results"]:
+        if r["matched_on"] == "dish_name":
+            assert "biryani" in r["matching_dishes"][0]["name"].lower()
+
+
+def test_empty_query_is_never_no_exact_match(ro_conn):
+    assert core.search_restaurants(ro_conn, Profile(diet="nonveg"), "")["no_exact_match"] is False
+    assert core.search_restaurants(ro_conn, Profile(diet="nonveg"), "veg")["no_exact_match"] is False
+
+
+def test_real_prices_for_royal_co_and_dragon_hub(ro_conn):
+    def price(rid, name):
+        return [r["price"] for r in ro_conn.execute(
+            "SELECT price FROM dishes WHERE restaurant_id = ? AND name = ?", (rid, name))]
+    assert 286 in price("R019", "Veg Manchurian (Large)")
+    assert price("R067", "Veg Hakka Noodles (Regular)") == [341]      # never 286

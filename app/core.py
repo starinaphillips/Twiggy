@@ -196,8 +196,32 @@ def _with_note(profile: Profile, payload: dict) -> dict:
 
 # ------------------------------------------------------------------- search
 
-def _tokens(query: str) -> list[str]:
-    return [t for t in re.findall(r"[a-z0-9]+", (query or "").lower()) if t not in _STOPWORDS]
+# Diet words in a query are FILTERS on the dishes, never scored words. "veg biryani" means biryani dishes that are veg.
+_DIET_WORDS = {"veg": "veg", "vegetarian": "veg", "veggie": "veg", "nonveg": "nonveg", "nonvegetarian": "nonveg",
+               "egg": "egg", "eggetarian": "egg", "jain": "jain"}
+
+
+def _query_parts(query: str) -> tuple[list[str], set[str]]:
+    """(words to match against names, diet filters found in the query)."""
+    text = re.sub(r"non[\s-]+veg", "nonveg", (query or "").lower())
+    words, diets = [], set()
+    for t in re.findall(r"[a-z0-9]+", text):
+        if t in _DIET_WORDS:
+            diets.add(_DIET_WORDS[t])
+        elif t not in _STOPWORDS:
+            words.append(t)
+    return words, diets
+
+
+def _diet_filter_ok(d: dict, diets: set[str]) -> bool:
+    for f in diets:
+        if f == "jain":
+            ok = bool(d["jain_friendly"]) and d["veg_type"] == "veg"
+        else:
+            ok = d["veg_type"] == f
+        if not ok:
+            return False
+    return True
 
 
 @lru_cache(maxsize=None)
@@ -238,7 +262,7 @@ def search_restaurants(conn, profile: Profile, query: str = "", city: str | None
     known = _all_cities(conn)
     centroids = _centroids(conn)
     cities, fallback = safety.resolve_cities(known, city if city else profile.city)
-    tokens = _tokens(query)
+    tokens, diets = _query_parts(query)
     too_far_hidden = 0
 
     def candidates(city_list):
@@ -269,12 +293,13 @@ def search_restaurants(conn, profile: Profile, query: str = "", city: str | None
                                 [r["id"] for r, _ in cands]):
             by_restaurant.setdefault(row["restaurant_id"], []).append(row)
         for r, loc in cands:
-            base = _words(r["name"]) | _words(r["cuisine"])
+            name_words = _words(r["name"])
+            cuisine_words = _words(r["cuisine"])
             travel = geo.travel_minutes(loc["km"])
             matches = []
             for row in by_restaurant.get(r["id"], []):
                 d = _dish_from_row(row)
-                if not safety.dish_is_safe(d, profile):
+                if not safety.dish_is_safe(d, profile) or not _diet_filter_ok(d, diets):
                     continue
                 if max_price is not None and d["price"] > max_price:
                     continue
@@ -284,9 +309,16 @@ def search_restaurants(conn, profile: Profile, query: str = "", city: str | None
                     continue
                 if max_eta_minutes is not None and d["prep_minutes"] + travel > max_eta_minutes:
                     continue
-                matches.append((_score(tokens, base | _words(d["name"])), d))
+                dish_words = _words(d["name"])
+                total = _score(tokens, name_words | cuisine_words | dish_words)
+                in_name = _score(tokens, dish_words)            # how many words the dish's own name has
+                on_dish = _score(tokens, dish_words | cuisine_words)
+                # A real match needs a word from the dish or cuisine. One food word found only in a restaurant's
+                # name ("Biryani Express" selling desserts) is not a dish match; a multi-word name is (a name search).
+                valid = not tokens or on_dish >= 1 or (len(tokens) >= 2 and _score(tokens, name_words) == len(tokens))
+                matches.append((total, in_name, d, valid))
             if matches:
-                found.append((r, loc, max(s for s, _ in matches), matches))
+                found.append((r, loc, max(m[0] for m in matches), matches))
         return found
 
     def build(found, min_score):
@@ -295,28 +327,30 @@ def search_restaurants(conn, profile: Profile, query: str = "", city: str | None
             if best < min_score:
                 continue
             travel = geo.travel_minutes(loc["km"])
-            top = sorted((m for m in matches if m[0] >= min_score),
-                         key=lambda m: (-m[0], -m[1]["rating"], m[1]["price"]))[:5]
+            ok = [m for m in matches if m[0] >= min_score and m[3]]
+            if not ok:
+                continue
+            top = sorted(ok, key=lambda m: (-m[1], -m[0], -m[2]["rating"], m[2]["price"]))[:5]
+            exact_dish = bool(tokens) and top[0][1] == len(tokens)   # a dish whose own name has every word
             entry = restaurant_out(r)
             entry["distance_km"] = loc["distance_km"]
             entry["travel_minutes"] = travel
             entry["warning"] = loc["warnings"][0] if loc["warnings"] else None
-            entry["matching_dishes"] = [dish_out(d, eta=d["prep_minutes"] + travel) for _, d in top]
-            results.append((best, entry))
-        results.sort(key=lambda x: (not x[1]["is_open"], -x[0], -x[1]["rating"], x[1]["id"]))
+            entry["matching_dishes"] = [dish_out(d, eta=d["prep_minutes"] + travel) for _, _, d, _ in top]
+            entry["matched_on"] = "dish_name" if exact_dish or not tokens else "restaurant_or_cuisine"
+            results.append((0 if exact_dish else 1, entry))
+        # open first, then restaurants with a dish literally named like the query, then by rating
+        results.sort(key=lambda x: (not x[1]["is_open"], x[0], -x[1]["rating"], x[1]["id"]))
         return [e for _, e in results][:limit]
 
     found = scored(candidates(cities))
     n = len(tokens)
-    partial = False
-    results = build(found, n)                     # every word matched
-    if not results and n >= 2:
-        results = build(found, math.ceil(n / 2))  # at least half the words matched
-        partial = bool(results)
+    results = build(found, n)                     # every word matched, in the user's city
+    no_exact_match = bool(n >= 1 and not results)
 
     other_cities = []
-    if not fallback and n >= 1 and (not results or partial):
-        # No exact match in the user's city. Show where an exact match exists, kept separate and without dishes.
+    if not fallback and no_exact_match:
+        # Nothing in the user's city. Show where an exact match exists, kept separate and without dishes.
         elsewhere = [c for c in known if c not in cities]
         need = n if n < 2 else math.ceil(n / 2)
         hits = [(best, r) for r, _, best, _ in scored(candidates(elsewhere)) if best >= need]
@@ -325,13 +359,13 @@ def search_restaurants(conn, profile: Profile, query: str = "", city: str | None
             closest = sorted((x for x in hits if x[0] == top_score),
                              key=lambda x: (not x[1]["is_open"], -x[1]["rating"], x[1]["id"]))
             other_cities = [{"id": r["id"], "name": safety.sanitize_text(r["name"]), "city": r["city"],
-                             "cuisine": r["cuisine"], "is_open": bool(r["is_open"])}
-                            for _, r in closest[:5]]
+                             "cuisine": r["cuisine"], "is_open": bool(r["is_open"])} for _, r in closest[:5]]
 
     return _with_note(profile, {
         "city_used": cities[0] if len(cities) == 1 else "all cities",
         "city_fallback_to_all": fallback,
-        "partial_match": partial,
+        "no_exact_match": no_exact_match,
+        "diet_filters": sorted(diets),
         "count": len(results),
         "results": results,
         "other_cities": other_cities,

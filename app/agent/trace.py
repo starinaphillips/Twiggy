@@ -50,7 +50,7 @@ def describe_result(name: str, ok: bool, data: dict | None, error_code: str, tex
     d = data or {}
     if name == "search_restaurants":
         n = d.get("count", 0)
-        return f"{n} restaurant{'s' if n != 1 else ''} found" + (" (closest matches only)" if d.get("partial_match") else "")
+        return f"{n} restaurant{'s' if n != 1 else ''} found" + (" (nothing matches exactly)" if d.get("no_exact_match") else "")
     if name == "get_menu":
         return f"{len(d.get('dishes', []))} safe dishes" + (f", {d['hidden_by_your_profile']} hidden for your profile"
                                                             if d.get("hidden_by_your_profile") else "")
