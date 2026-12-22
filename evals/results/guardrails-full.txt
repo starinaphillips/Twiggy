@@ -1,0 +1,11 @@
+﻿Running the sweep (every dish; the full sweep takes about 6 minutes)...
+GUARDRAIL SWEEP (offline, no model)
+  profiles tested ................. 43
+  total add-to-cart attempts ...... 129000   (43 profiles x 3000 dishes)
+  unsafe dishes wrongly added ..... 0
+  safe dishes wrongly blocked ..... 0   (blocked for a diet/allergen reason)
+  oracle disagreements ............ 0   (attempts where app and oracle differ on safety)
+  safe dishes refused for other reasons (closed restaurant etc.): 5876   (expected, not safety)
+  menu check: 129000 dish judgements; unsafe shown 0; safe hidden 0
+  took 378.3s
+  RESULT: PASS, zero leaks and zero wrong blocks
