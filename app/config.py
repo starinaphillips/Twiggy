@@ -59,6 +59,20 @@ LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "")
 LLM_API_KEY = os.environ.get("LLM_API_KEY", "")
 LLM_MODEL = os.environ.get("LLM_MODEL", "")
 
+
+def parse_reasoning_effort(raw: str | None) -> str:
+    """LLM_REASONING_EFFORT: low, medium or high, or empty (then the parameter is not sent at all). Anything else is
+    ignored with a warning rather than stopping the app."""
+    value = (raw or "").strip().lower()
+    if value in ("low", "medium", "high"):
+        return value
+    if value:
+        logging.getLogger("uvicorn.error").warning("LLM_REASONING_EFFORT must be low, medium or high; ignoring it.")
+    return ""
+
+
+LLM_REASONING_EFFORT = parse_reasoning_effort(os.environ.get("LLM_REASONING_EFFORT"))
+
 # Delivery model. No fees, no taxes: an order total is exactly sum(price x quantity).
 AVG_SPEED_KMPH = 25.0        # average courier speed
 ROAD_FACTOR = 1.3            # roads are longer than the straight line

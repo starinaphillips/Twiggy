@@ -66,9 +66,10 @@ class OpenAICompatibleLLM:
         import openai
         for attempt in range(1, MAX_ATTEMPTS + 1):
             try:
+                extra = {"extra_body": {"reasoning_effort": config.LLM_REASONING_EFFORT}} if config.LLM_REASONING_EFFORT else {}
                 return await self.client.chat.completions.create(
                     model=config.LLM_MODEL, messages=messages, tools=tools or None, stream=True,
-                    temperature=config.LLM_TEMPERATURE)
+                    temperature=config.LLM_TEMPERATURE, **extra)
             except openai.APIStatusError as e:
                 status = e.status_code
                 kind = "rate_limited" if status == 429 else "http_error"

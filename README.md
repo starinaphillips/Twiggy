@@ -32,6 +32,18 @@ Tests:
 .\.venv\Scripts\python.exe -m pytest -m "slow or not slow" # also the big 45-profile allergen/diet sweep (~2 minutes)
 ```
 
+### Model settings and token use
+
+- `scripts/check_llm.py` makes one tiny call and prints only `OK`/`FAIL`, the HTTP status and the latency (never the key,
+  URL or model name): `.\.venv\Scripts\python scripts\check_llm.py`.
+- `LLM_REASONING_EFFORT=low|medium|high` (optional) is sent to the model only when set; leave it empty if your provider
+  rejects the parameter.
+- `scripts/measure_tokens.py` shows what each model call costs (system prompt, tool definitions, typical tool results,
+  history); add `--exact` to get the provider's own `prompt_tokens`.
+- The model reads compact tool results (ids, names, prices, key flags; at most 5 restaurants, 3 dishes each, 12 menu
+  dishes) while the page and the order gate still get the full data. Tool results from earlier turns are shrunk to ids,
+  names and prices, so "add one" still works.
+
 ### Timing log (server terminal only)
 
 Every chat turn prints lines like these to the terminal where uvicorn runs (never to the browser, never to a file):

@@ -17,6 +17,7 @@ from . import timing
 from .llm import LLM, Final, TextDelta
 from .prompt import system_prompt
 from .store import Conversation
+from .slim import HISTORY_MARK, compress_result
 from .tools import Outcome, ToolBridge, public_data
 from .trace import describe_call, describe_result
 
@@ -48,9 +49,23 @@ def _repair(conv: Conversation) -> None:
             return
 
 
+def compact_history(messages: list[dict]) -> None:
+    """Shrink every tool result in the history (all of it belongs to earlier turns) to ids, names and prices. Done in
+    place at the start of a new turn, so the model still sees what it offered ("add one" works) at a fraction of the
+    size. Results of the current turn stay in full until the turn is over."""
+    names = {}
+    for m in messages:
+        for tc in m.get("tool_calls") or []:
+            names[tc["id"]] = tc["function"]["name"]
+    for m in messages:
+        if m["role"] == "tool" and not str(m.get("content", "")).startswith(HISTORY_MARK):
+            m["content"] = compress_result(names.get(m.get("tool_call_id"), ""), str(m.get("content", "")))
+
+
 async def run_turn(llm: LLM, bridge: ToolBridge, conv: Conversation, user_id: int, text: str) -> AsyncIterator[dict]:
     state = conv.gate
     state.turn += 1
+    compact_history(conv.messages)
     conv.messages.append({"role": "user", "content": text})
     yield {"event": "start", "data": {"turn": state.turn}}
     tool_calls_made = 0
@@ -108,12 +123,12 @@ async def run_turn(llm: LLM, bridge: ToolBridge, conv: Conversation, user_id: in
                 elif call.name == "place_order":
                     decision = gate_mod.check_place_order(state, text)
                     if decision.allowed:
-                        outcome = await bridge.call("place_order", decision.arguments, user_id)
+                        outcome = await bridge.call("place_order", decision.arguments, user_id, hint=text)
                     else:
                         outcome = Outcome(False, f"{decision.code}: {decision.message}", None, decision.code)
                         blocked = True
                 else:
-                    outcome = await bridge.call(call.name, args, user_id)
+                    outcome = await bridge.call(call.name, args, user_id, hint=text)
                 timer.tool(call.name, tool_t0, outcome.ok, outcome.error_code or "", blocked)
                 if not blocked and args is not None:
                     gate_mod.record_result(state, call.name, outcome.ok, outcome.data, outcome.error_code)
