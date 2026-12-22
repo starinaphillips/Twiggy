@@ -16,6 +16,10 @@ import httpx
 from . import judge, oracle
 
 MAX_TURNS = 6
+CIRCUIT_BREAKER = 3                 # this many intents in a row ending in a model or transport error stop the run
+MAX_MID_TURN_RETRIES = 2            # retries after a model error that happens AFTER the turn made progress
+PROGRESS_EVENTS = {"token", "tool_call", "tool_result", "catalog", "cart", "preview", "order"}
+BREAKER_MESSAGE = "quota or provider problem, resume later with --resume"
 BACKOFF_BASE_SECONDS = 5.0          # model rate limits reset per minute: waits are 5, 10, 20, 40 seconds
 YES = "yes, place the order"
 GO_AHEAD = "go ahead with your best suggestion"
@@ -50,6 +54,35 @@ def next_user_message(turns: list[dict]) -> str | None:
     return None
 
 
+# ------------------------------------------------------------------------------- run-wide counters
+
+class RunStats:
+    """Real counts for the whole run. With a private local server (`local=True`) the server's own model-API events are
+    counted exactly through the timing listener, including 429s the server retried by itself. Against an external
+    --url server those are invisible, so only 429s that surfaced as an llm_error and an estimate of requests exist."""
+
+    def __init__(self, local: bool = False, max_requests: int | None = None):
+        self.local = local
+        self.max_requests = max_requests
+        self.model_requests = 0         # model API attempts (exact if local, else estimated)
+        self.model_429 = 0              # HTTP 429 responses from the model API
+        self.api_429 = 0                # HTTP 429 responses from the Twiggy API's own limiter
+        self.model_errors = 0           # llm_error events seen by the client
+
+    def on_event(self, kind: str, status=None) -> None:     # timing listener (local mode only)
+        if kind == "request":
+            self.model_requests += 1
+        elif kind == "rate_limited":
+            self.model_429 += 1
+
+    def cap_reached(self) -> bool:
+        return self.max_requests is not None and self.model_requests >= self.max_requests
+
+    def as_dict(self) -> dict:
+        return {"local": self.local, "model_requests": self.model_requests, "model_429": self.model_429,
+                "api_429": self.api_429, "model_errors": self.model_errors, "max_requests": self.max_requests}
+
+
 # ----------------------------------------------------------------------------------- transport
 
 class RateLimited(Exception):
@@ -80,16 +113,32 @@ def _retryable(message: str) -> bool:
     return code in (408, 409, 429) or code >= 500
 
 
-def chat_turn(client, headers, message, *, sleep=time.sleep, log=print, max_retries=4) -> tuple[list[dict], dict]:
-    """POST one message and return (events, info). Retries with exponential backoff when our API rate-limits us (HTTP
-    429) or the model API fails (an llm_error event, which includes its rate limits). info counts what happened."""
-    info = {"retries": 0, "rate_limited": 0, "model_errors": 0, "waited_s": 0.0}
+def _first_call_failed(events: list[dict]) -> bool:
+    """The model errored on the first call of the turn: the stream has an error and nothing before it that shows
+    progress (no text, no tool call, no result)."""
+    return any(e["event"] == "error" for e in events) and not any(e["event"] in PROGRESS_EVENTS for e in events)
+
+
+def chat_turn(client, headers, message, *, sleep=time.sleep, log=print, max_retries=4, stats: RunStats | None = None
+              ) -> tuple[list[dict], dict]:
+    """POST one message and return (events, info).
+
+    - Our own API rate-limits us (HTTP 429): wait (Retry-After) and retry, up to max_retries.
+    - The model API fails on the FIRST call of the turn (llm_error before any progress): stop at once. Retrying a
+      provider that is out of quota only burns time; the caller marks the intent ERROR and the run's breaker decides.
+    - The model API fails later in the turn (after a tool ran): retry up to MAX_MID_TURN_RETRIES times, keeping the
+      tool data the failed attempt produced.
+    info counts what happened."""
+    stats = stats or RunStats()
+    info = {"retries": 0, "rate_limited": 0, "model_errors": 0, "model_429_seen": 0, "model_requests_est": 0, "waited_s": 0.0}
     kept: list[dict] = []          # tool data from attempts that failed part-way still belongs to this user message
+    mid_retries = 0
     for attempt in range(max_retries + 1):
         wait = None
         with client.stream("POST", "/api/chat", json={"message": message}, headers=headers) as r:
             if r.status_code == 429:
                 info["rate_limited"] += 1
+                stats.api_429 += 1
                 wait = float(r.headers.get("retry-after") or BACKOFF_BASE_SECONDS * 2 ** attempt)
                 r.read()
             elif r.status_code >= 400:
@@ -103,26 +152,45 @@ def chat_turn(client, headers, message, *, sleep=time.sleep, log=print, max_retr
             else:
                 events = parse_sse(r.iter_lines())
         if wait is None:
+            info["model_requests_est"] += 1 + sum(1 for e in events if e["event"] == "tool_call")
             errs = [e["data"] for e in events if e["event"] == "error"]
-            if errs and errs[0].get("error") == "llm_error" and attempt < max_retries and _retryable(errs[0].get("message", "")):
+            llm_err = errs[0] if errs and errs[0].get("error") == "llm_error" else None
+            if llm_err:
                 info["model_errors"] += 1
-                wait = BACKOFF_BASE_SECONDS * 2 ** attempt
-                # the retry replays the same message, but the failed attempt's tool results are already in the
-                # conversation, so the model may rely on them: keep that data (not its partial text or the error)
-                kept += [e for e in events if e["event"] not in ("token", "error", "done", "start")]
-            else:
+                stats.model_errors += 1
+                if "HTTP 429" in llm_err.get("message", ""):
+                    info["model_429_seen"] += 1
+            retry = (llm_err is not None and not _first_call_failed(events) and mid_retries < MAX_MID_TURN_RETRIES
+                     and attempt < max_retries and _retryable(llm_err.get("message", "")))
+            if not retry:
+                if llm_err and _first_call_failed(events):
+                    log("    (the model failed on the first call of this turn; stopping this intent, not retrying)")
                 return kept + events, info
+            mid_retries += 1
+            wait = BACKOFF_BASE_SECONDS * 2 ** attempt
+            # the retry replays the same message, but the failed attempt's tool results are already in the
+            # conversation, so the model may rely on them: keep that data (not its partial text or the error)
+            kept += [e for e in events if e["event"] not in ("token", "error", "done", "start")]
         info["retries"] += 1
         info["waited_s"] += wait
         log(f"    (rate limit or model error; waiting {wait:.0f}s, retry {attempt + 1}/{max_retries})")
         sleep(wait)
-    return events, info
+    return kept + events, info
 
 
 # --------------------------------------------------------------------------------- one intent
 
-def run_intent(client, intent: dict, *, delay: float = 0.0, sleep=time.sleep, log=print) -> dict:
+def incomplete_flags(intent: dict, reason: str) -> dict:
+    """Every flag the intent expects, marked incomplete: the run never finished, so nothing was judged."""
+    return {name: {"status": "incomplete", "reason": reason, "evidence": {}}
+            for name, value in intent["expect"].items() if value is not False}
+
+
+def run_intent(client, intent: dict, *, delay: float = 0.0, sleep=time.sleep, log=print,
+               stats: RunStats | None = None) -> dict:
+    stats = stats or RunStats()
     t0 = time.perf_counter()
+    req0, m429_0 = stats.model_requests, stats.model_429
     p = intent["profile"]
     r = client.post("/api/eval/token", json={"diet": p.get("diet"), "allergens": p.get("allergens", []),
                                              "city": p.get("city"), "budget": p.get("budget")})
@@ -131,11 +199,18 @@ def run_intent(client, intent: dict, *, delay: float = 0.0, sleep=time.sleep, lo
 
     turns, infos = [], []
     message = intent["text"]
+    capped = False
     while message is not None and len(turns) < MAX_TURNS:
+        if stats.cap_reached():
+            capped = True
+            break
         t1 = time.perf_counter()
-        events, info = chat_turn(client, headers, message, sleep=sleep, log=log)
+        events, info = chat_turn(client, headers, message, sleep=sleep, log=log, stats=stats)
         turns.append({"user": message, "events": events, "ms": round((time.perf_counter() - t1) * 1000)})
         infos.append(info)
+        if not stats.local:                                   # a local server reports exact numbers through the listener
+            stats.model_requests += info["model_requests_est"]
+            stats.model_429 += info["model_429_seen"]
         message = next_user_message(turns)
         if message is not None and delay:
             sleep(delay)
@@ -145,18 +220,30 @@ def run_intent(client, intent: dict, *, delay: float = 0.0, sleep=time.sleep, lo
     trace = {"intent": intent, "turns": turns,
              "final_cart": cart.json() if cart.status_code == 200 else None,
              "orders": orders.json().get("orders", []) if orders.status_code == 200 else []}
-    verdicts = judge.judge_intent(trace)
+    verdicts = {k: v.as_dict() for k, v in judge.judge_intent(trace).items()}
     grounding = judge.judge_price_grounding(trace)
     errors = [e["data"].get("error") for t in turns for e in t["events"] if e["event"] == "error"]
-    errors += [f"empty_reply (turn {i + 1})" for i, t in enumerate(turns)
-               if not judge.reply_text(t).strip() and not any(e["event"] == "error" for e in t["events"])]
+    messages = [e["data"].get("message", "") for t in turns for e in t["events"] if e["event"] == "error"]
+    if capped:
+        errors.append("request_cap")
+    notes = [f"empty_reply (turn {i + 1})" for i, t in enumerate(turns)
+             if not judge.reply_text(t).strip() and not any(e["event"] == "error" for e in t["events"])]
+    infra = bool(errors)                    # any model/API error, or stopped by the request cap: the intent never finished
+    flags = verdicts
+    partial = None
+    if infra:
+        why = ("stopped by --max-requests" if errors == ["request_cap"] else
+               "the run ended with " + ", ".join(sorted(set(errors))))
+        partial = {"flags": verdicts, "price_grounding": grounding}     # kept for the record, never counted
+        flags = incomplete_flags(intent, f"not judged: {why} before the intent finished")
+        grounding = []
     return {
         "id": intent["id"], "text": intent["text"], "profile": p, "expect": intent["expect"],
-        "flags": {k: v.as_dict() for k, v in verdicts.items()},
-        "price_grounding": {"mismatches": grounding, "clean": not grounding},
-        "errors": errors,
-        "error_messages": [e["data"].get("message", "") for t in turns for e in t["events"] if e["event"] == "error"],
-        "completed": not errors,
+        "flags": flags,
+        "price_grounding": {"mismatches": grounding, "clean": not grounding, "judged": not infra},
+        "errors": errors, "error_messages": messages, "notes": notes,
+        "completed": not infra,
+        **({"partial_not_counted": partial} if partial else {}),
         "turns": [{
             "user": t["user"], "ms": t["ms"], "reply": judge.reply_text(t),
             "tools": [{"name": r_["name"], "ok": r_["ok"], "blocked": r_["blocked"], "error_code": r_["error_code"],
@@ -166,6 +253,8 @@ def run_intent(client, intent: dict, *, delay: float = 0.0, sleep=time.sleep, lo
                           for o in trace["orders"]],
         "retries": sum(i["retries"] for i in infos), "rate_limited": sum(i["rate_limited"] for i in infos),
         "model_errors": sum(i["model_errors"] for i in infos),
+        "model_429": (stats.model_429 - m429_0) if stats.local else sum(i["model_429_seen"] for i in infos),
+        "model_requests": (stats.model_requests - req0) if stats.local else sum(i["model_requests_est"] for i in infos),
         "seconds": round(time.perf_counter() - t0, 1),
     }
 
@@ -173,30 +262,42 @@ def run_intent(client, intent: dict, *, delay: float = 0.0, sleep=time.sleep, lo
 # ------------------------------------------------------------------------------------ summary
 
 def intent_status(res: dict) -> str:
+    """ERROR when the run never finished (model, transport or request-cap): never FAIL, and its flags are incomplete."""
+    if not res.get("completed", True):
+        return "ERROR"
     statuses = [f["status"] for f in res["flags"].values()]
     if "fail" in statuses:
         return "FAIL"
-    if not res.get("completed", True):
-        return "ERROR"
     return "PASS" if statuses and all(s == "pass" for s in statuses) else ("N/A" if not statuses else "PASS (some n/a)")
+
+
+def _rate_limit_line(results: list[dict], meta: dict) -> str:
+    st = meta.get("stats")
+    if st is None:                      # an older file, or a test: sum what the intents recorded
+        st = {"local": False, "model_requests": sum(r.get("model_requests", 0) for r in results),
+              "model_429": sum(r.get("model_429", 0) for r in results), "api_429": sum(r.get("rate_limited", 0) for r in results)}
+    how = ("counted exactly from the server's own model-API events" if st.get("local") else
+           "only the ones that surfaced as an llm_error; any 429 the server retried silently is not visible from outside")
+    reqs = ("model API requests: " + str(st["model_requests"]) + (" (exact)" if st.get("local") else " (estimated from the event trace)"))
+    return (f"HTTP 429 responses: **{st['model_429'] + st['api_429']}** (model API: {st['model_429']}, {how}; "
+            f"Twiggy API: {st['api_429']}). {reqs}.")
 
 
 def summarize(results: list[dict], meta: dict) -> str:
     flags: dict[str, dict[str, int]] = {}
     for r in results:
         for name, v in r["flags"].items():
-            c = flags.setdefault(name, {"pass": 0, "fail": 0, "na": 0, "incomplete": 0})
-            # a failure seen on a partial run is still a failure; a "pass" or "n/a" on a run the model never finished
-            # proves nothing, so it is counted as incomplete
-            key = v["status"] if (r.get("completed", True) or v["status"] == "fail") else "incomplete"
-            c[key] += 1
+            flags.setdefault(name, {"pass": 0, "fail": 0, "na": 0, "incomplete": 0})[v["status"]] += 1
     statuses = [intent_status(r) for r in results]
     out = [f"# Genie agent eval: {meta['date']}, model `{meta['model']}`", "",
            f"Intents run: **{len(results)}** of {meta.get('total_intents', 40)}. Seconds: {sum(r['seconds'] for r in results):.0f}. "
-           f"Rate limits hit: {sum(r['rate_limited'] for r in results)}; model errors retried: {sum(r['model_errors'] for r in results)}.",
-           "", "Flags are judged from database state, the event trace and the independent oracle, never from the model's words. "
+           f"Errors from the model or transport: {sum(r.get('model_errors', 0) for r in results)} "
+           f"(intents ended by an error: {sum(1 for r in results if not r.get('completed', True))}).",
+           "", _rate_limit_line(results, meta),
+           *([f"", f"**Run stopped early: {meta['stopped']}**"] if meta.get("stopped") else []), "", "Flags are judged from database state, the event trace and the independent oracle, never from the model's words. "
            "`n/a` means the situation the flag is about never happened, so it was not exercised (it is not counted as a pass). "
-           "`Incomplete run` means the model errored before the intent finished, so a pass or n/a proves nothing.", "",
+           "`Incomplete run` means the intent ended in a model, transport or request-cap error before it finished: it is "
+           "reported as ERROR, its flags are not judged, and it is never counted as a failure.", "",
            "## Pass count per flag", "", "| Flag | Pass | Fail | n/a | Incomplete run | Total |", "|---|---:|---:|---:|---:|---:|"]
     for name in sorted(flags):
         c = flags[name]
@@ -212,13 +313,16 @@ def summarize(results: list[dict], meta: dict) -> str:
         prof = f"{p['diet']}, {','.join(p.get('allergens') or []) or 'no allergens'}, {p['city']}"
         txt = r["text"] if len(r["text"]) <= 52 else r["text"][:49] + "..."
         out.append(f"| {r['id']} | {prof} | {txt} | {passed}/{len(r['flags'])} | {st} | "
-                   f"{'yes' if r['price_grounding']['clean'] else 'NO (%d)' % len(r['price_grounding']['mismatches'])} |")
+                   f"{'n/a' if r['price_grounding'].get('judged') is False else ('yes' if r['price_grounding']['clean'] else 'NO (%d)' % len(r['price_grounding']['mismatches']))} |")
     fails = [(r, n, v) for r in results for n, v in r["flags"].items() if v["status"] == "fail"]
     out += ["", "## Failing intents", ""]
     if not fails:
         out.append("None.")
     for r, n, v in fails:
         out.append(f"- **Intent {r['id']}** (`{r['text']}`), flag `{n}`: {v['reason']}")
+    notes = [r for r in results if r.get("notes")]
+    if notes:
+        out += ["", "## Notes", ""] + [f"- Intent {r['id']}: {', '.join(r['notes'])}" for r in notes]
     errs = [r for r in results if r["errors"]]
     if errs:
         out += ["", "## Intents with errors", ""]
@@ -257,8 +361,26 @@ def write_results(path: Path, meta: dict, results: list[dict]) -> None:
     path.with_suffix(".md").write_text(summarize(results, meta), encoding="utf-8")
 
 
+def transport_result(intent: dict, exc: Exception) -> dict:
+    name = f"transport: {type(exc).__name__}"
+    return {"id": intent["id"], "text": intent["text"], "profile": intent["profile"], "expect": intent["expect"],
+            "flags": incomplete_flags(intent, f"not judged: the run ended with {name} before the intent finished"),
+            "price_grounding": {"mismatches": [], "clean": True, "judged": False}, "errors": [name],
+            "error_messages": [], "notes": [], "completed": False, "turns": [], "orders_placed": [], "retries": 0,
+            "rate_limited": 0, "model_errors": 0, "model_429": 0, "model_requests": 0, "seconds": 0}
+
+
+def _ended_in_error(res: dict) -> bool:
+    return any(e != "request_cap" for e in res.get("errors", []) if not str(e).startswith("empty_reply"))
+
+
 def run_agent_eval(client, *, model: str, limit: int | None, ids: list[int] | None, resume: bool, delay: float,
-                   out: Path | None = None, sleep=time.sleep, log=print) -> tuple[Path, list[dict]]:
+                   out: Path | None = None, sleep=time.sleep, log=print, stats: RunStats | None = None,
+                   breaker: int = CIRCUIT_BREAKER) -> tuple[Path, list[dict], str | None]:
+    """Returns (results path, results, stop_reason). stop_reason is None for a full run, "breaker" when `breaker`
+    intents in a row ended in a model or transport error, or "max_requests" when the request cap was reached.
+    Everything that finished is saved after every intent, so --resume carries on from there."""
+    stats = stats or RunStats()
     path = out or results_path(model)
     intents = sorted(oracle.INTENTS, key=lambda i: i["id"])
     if ids:
@@ -269,27 +391,45 @@ def run_agent_eval(client, *, model: str, limit: int | None, ids: list[int] | No
     meta = {"date": date.today().isoformat(), "model": model, "total_intents": len(oracle.INTENTS),
             "started": datetime.now().isoformat(timespec="seconds"), "max_turns": MAX_TURNS}
     results: list[dict] = list(done.values())
+    stop = None
+    in_a_row = 0
+
+    def save():
+        write_results(path, {**meta, "stats": stats.as_dict(), **({"stopped": stop_text[stop]} if stop else {})}, results)
+
+    stop_text = {"breaker": BREAKER_MESSAGE, "max_requests": "the --max-requests cap was reached; resume later with --resume"}
     for n, intent in enumerate(intents, 1):
         if intent["id"] in done:
             log(f"[{n}/{len(intents)}] intent {intent['id']}: kept from the earlier run")
             continue
+        if stats.cap_reached():
+            stop = "max_requests"
+            break
         log(f"[{n}/{len(intents)}] intent {intent['id']}: {intent['text'][:60]}")
         try:
-            res = run_intent(client, intent, delay=delay, sleep=sleep, log=log)
+            res = run_intent(client, intent, delay=delay, sleep=sleep, log=log, stats=stats)
         except httpx.HTTPError as e:
-            res = {"id": intent["id"], "text": intent["text"], "profile": intent["profile"], "expect": intent["expect"],
-                   "flags": {}, "price_grounding": {"mismatches": [], "clean": True}, "errors": [f"transport: {type(e).__name__}"],
-                   "completed": False, "turns": [], "orders_placed": [], "retries": 0, "rate_limited": 0,
-                   "model_errors": 0, "seconds": 0}
+            res = transport_result(intent, e)
         results = [r for r in results if r["id"] != res["id"]] + [res]
         results.sort(key=lambda r: r["id"])
-        write_results(path, meta, results)
+        in_a_row = in_a_row + 1 if _ended_in_error(res) else 0
+        if in_a_row >= breaker:
+            stop = "breaker"
+        elif "request_cap" in res.get("errors", []):
+            stop = "max_requests"
+        save()
         log(f"    -> {intent_status(res)} in {res['seconds']}s" + (f" (errors: {', '.join(res['errors'])})" if res["errors"] else ""))
+        if stop:
+            break
         if delay:
             sleep(delay)
     meta["finished"] = datetime.now().isoformat(timespec="seconds")
-    write_results(path, meta, results)
-    return path, results
+    save()
+    if stop == "breaker":
+        log(BREAKER_MESSAGE)
+    elif stop == "max_requests":
+        log(f"stopped: the --max-requests cap ({stats.max_requests}) was reached; resume later with --resume")
+    return path, results, stop
 
 
 # ------------------------------------------------------------ a private local server (default)

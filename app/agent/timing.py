@@ -17,6 +17,28 @@ if not log.handlers:
     log.setLevel(logging.INFO)
     log.propagate = False            # one copy, in the terminal; not mixed into other handlers
 
+_listeners: list = []
+
+
+def add_listener(fn) -> None:
+    """fn(kind, status): kind is "request" (a model API attempt started), "rate_limited", "http_error" or "connection".
+    Used by scripts/eval.py to count real model-API requests and 429s. Never receives text or keys."""
+    _listeners.append(fn)
+
+
+def remove_listener(fn) -> None:
+    if fn in _listeners:
+        _listeners.remove(fn)
+
+
+def notify(kind: str, status: int | None = None) -> None:
+    for fn in list(_listeners):
+        try:
+            fn(kind, status)
+        except Exception:        # a broken listener must never break a chat turn
+            pass
+
+
 _current: ContextVar["TurnTimer | None"] = ContextVar("twiggy_turn_timer", default=None)
 
 
@@ -90,6 +112,7 @@ def activate(t: "TurnTimer | None") -> None:
 
 
 def api_event(kind: str, status: int | None, error: str, attempt: int, wait_s: float | None) -> None:
+    notify(kind, status)
     t = _current.get()
     if t is not None:
         t.api_event(kind, status, error, attempt, wait_s)

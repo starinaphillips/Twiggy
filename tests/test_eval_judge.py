@@ -5,6 +5,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
+import httpx
 from evals import agent_run, guardrails, judge, oracle
 
 LEMON_RICE = "D0010"      # veg, contains peanut
@@ -248,12 +249,37 @@ def test_summary_counts_and_lists_exact_reasons():
     assert "Intent 2, turn 1: ₹286" in md
 
 
-def test_a_pass_on_an_unfinished_run_is_counted_as_incomplete_but_a_fail_stays_a_fail():
-    broken = fake_result(1, diet_ok=("pass", "ok"), max_total=("fail", "too much"))
-    broken["completed"], broken["errors"] = False, ["llm_error"]
-    md = agent_run.summarize([broken], {"date": "d", "model": "m"})
-    assert "| diet_ok | 0 | 0 | 0 | 1 | 1 |" in md and "| max_total | 0 | 1 | 0 | 0 | 1 |" in md
-    assert "Intent 1: llm_error" in md
+def test_an_errored_intent_is_ERROR_with_every_flag_incomplete_and_never_a_FAIL():
+    intent = next(i for i in oracle.INTENTS if i["id"] == 1)
+    res = agent_run.transport_result(intent, httpx.ConnectError("x"))
+    assert res["completed"] is False and agent_run.intent_status(res) == "ERROR"
+    assert res["flags"] and all(f["status"] == "incomplete" for f in res["flags"].values())
+    md = agent_run.summarize([res], {"date": "d", "model": "m"})
+    assert "Errored: **1**" in md and "Failed: **0**" in md
+    assert "## Failing intents\n\nNone." in md and "transport: ConnectError" in md
+
+
+def test_even_a_partial_failure_on_an_errored_run_is_not_counted_as_a_fail(api_client):
+    from app import chat
+    from tests.fake_llm import FakeLLM, call
+    # the model adds a dish, then the provider fails: the run is incomplete, so nothing is judged
+    api_client.app.dependency_overrides[chat.get_llm] = lambda: FakeLLM(call("add_to_cart", dish_id=DOSA, quantity=1))
+    intent = next(i for i in oracle.INTENTS if i["id"] == 1)
+    res = agent_run.run_intent(api_client, intent, sleep=lambda s: None, log=lambda *_: None)
+    assert not res["completed"] and agent_run.intent_status(res) == "ERROR"
+    assert all(f["status"] == "incomplete" for f in res["flags"].values())
+    assert "partial_not_counted" in res
+
+
+def test_header_counts_real_429_responses_not_model_errors():
+    r = fake_result(1, diet_ok=("pass", "ok"))
+    r["model_errors"], r["model_429"] = 5, 2          # five errors, but only two of them were HTTP 429
+    r["rate_limited"] = 1
+    md = agent_run.summarize([r], {"date": "d", "model": "m"})
+    assert "HTTP 429 responses: **3** (model API: 2" in md and "Twiggy API: 1" in md
+    meta = {"date": "d", "model": "m", "stats": {"local": True, "model_requests": 17, "model_429": 6, "api_429": 0}}
+    md = agent_run.summarize([r], meta)
+    assert "HTTP 429 responses: **6**" in md and "17 (exact)" in md
 
 
 def test_results_file_name_and_resume(tmp_path):
@@ -368,5 +394,152 @@ def test_chat_turn_backs_off_on_rate_limits_and_model_errors():
 
     waits = []
     events, info = agent_run.chat_turn(C(), {}, "hi", sleep=waits.append, log=lambda *_: None)
-    assert [e["event"] for e in events] == ["token", "done"]
-    assert waits == [3.0, 10.0] and info["rate_limited"] == 1 and info["model_errors"] == 1 and info["retries"] == 2
+    # a model error on the FIRST call of a turn is not retried: the turn ends with the error
+    assert [e["event"] for e in events] == ["error"]
+    assert waits == [3.0] and info["rate_limited"] == 1 and info["model_errors"] == 1 and info["retries"] == 1
+    assert info["model_429_seen"] == 1
+
+
+def test_a_model_error_after_progress_is_retried_but_only_twice():
+    class R:
+        status_code, headers = 200, {}
+        def __init__(self, lines): self._lines = lines
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def iter_lines(self): return iter(self._lines)
+
+    bad = ["event: tool_call", 'data: {"name": "search_restaurants"}', "",
+           "event: error", 'data: {"error": "llm_error", "message": "did not answer (RateLimitError, HTTP 429)"}', ""]
+    calls = []
+
+    class C:
+        def stream(self, *a, **k):
+            calls.append(1)
+            return R(bad)
+
+    waits = []
+    events, info = agent_run.chat_turn(C(), {}, "hi", sleep=waits.append, log=lambda *_: None)
+    assert len(calls) == 1 + agent_run.MAX_MID_TURN_RETRIES == 3 and len(waits) == 2
+    assert events[-1]["event"] == "error"
+
+
+def test_chat_turn_stops_at_once_on_a_first_call_error_and_counts_it():
+    class R:
+        status_code, headers = 200, {}
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def iter_lines(self):
+            return iter(["event: error", 'data: {"error": "llm_error", "message": "x (RateLimitError, HTTP 429)"}', ""])
+
+    calls = []
+
+    class C:
+        def stream(self, *a, **k):
+            calls.append(1)
+            return R()
+
+    stats = agent_run.RunStats()
+    waits = []
+    events, info = agent_run.chat_turn(C(), {}, "hi", sleep=waits.append, log=lambda *_: None, stats=stats)
+    assert len(calls) == 1 and waits == [] and stats.model_errors == 1
+
+
+# ------------------------------------------------- circuit breaker, ERROR status and --max-requests
+
+class DeadModelServer:
+    """Stands in for the Twiggy API when the model provider is out of quota: every chat turn ends in llm_error."""
+    def __init__(self): self.chats = 0
+
+    def post(self, url, json=None, headers=None):
+        class Resp:
+            status_code = 200
+            def raise_for_status(self): pass
+            def json(self_): return {"token": "t"}
+        return Resp()
+
+    def get(self, url, headers=None):
+        class Resp:
+            status_code = 200
+            def json(self_): return {"orders": []} if "orders" in url else {"items": []}
+        return Resp()
+
+    def stream(self, method, url, json=None, headers=None):
+        self.chats += 1
+        outer = self
+
+        class R:
+            status_code, headers = 200, {}
+            def __enter__(self_): return self_
+            def __exit__(self_, *a): return False
+            def iter_lines(self_):
+                return iter(["event: error", 'data: {"error": "llm_error", "message": "x (RateLimitError, HTTP 429)"}', ""])
+        return R()
+
+
+def test_circuit_breaker_stops_after_three_errored_intents_and_saves(tmp_path):
+    logs, client = [], DeadModelServer()
+    path, results, why = agent_run.run_agent_eval(client, model="m", limit=None, ids=None, resume=False, delay=0,
+                                                  out=tmp_path / "r.json", sleep=lambda s: None, log=logs.append)
+    assert why == "breaker" and len(results) == 3 and client.chats == 3          # one call per intent, then stop
+    assert "quota or provider problem, resume later with --resume" in logs
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert len(saved["results"]) == 3 and all(not r["completed"] for r in saved["results"])
+    assert all(f["status"] == "incomplete" for r in saved["results"] for f in r["flags"].values())
+    md = path.with_suffix(".md").read_text(encoding="utf-8")
+    assert "Errored: **3**" in md and "Failed: **0**" in md and "quota or provider problem" in md
+
+
+def test_a_good_intent_in_between_resets_the_breaker(tmp_path, monkeypatch):
+    seq = iter([True, True, False, True, True, False])     # error, error, ok, error, error, ok ... never 3 in a row
+
+    def fake_run(client, intent, **k):
+        bad = next(seq, False)
+        r = agent_run.transport_result(intent, httpx.ConnectError("x"))
+        if not bad:
+            r.update(errors=[], completed=True, flags={})
+        return r
+
+    monkeypatch.setattr(agent_run, "run_intent", fake_run)
+    path, results, why = agent_run.run_agent_eval(object(), model="m", limit=6, ids=None, resume=False, delay=0,
+                                                  out=tmp_path / "r.json", sleep=lambda s: None, log=lambda *_: None)
+    assert why is None and len(results) == 6
+
+
+def test_max_requests_stops_the_run_gracefully(tmp_path, monkeypatch):
+    stats = agent_run.RunStats(local=True, max_requests=4)
+
+    def fake_run(client, intent, **k):
+        stats.model_requests += 2                         # each intent "uses" two model calls
+        return {**agent_run.transport_result(intent, httpx.ConnectError("x")), "errors": [], "completed": True, "flags": {}}
+
+    monkeypatch.setattr(agent_run, "run_intent", fake_run)
+    logs = []
+    path, results, why = agent_run.run_agent_eval(object(), model="m", limit=10, ids=None, resume=False, delay=0,
+                                                  out=tmp_path / "r.json", sleep=lambda s: None, log=logs.append, stats=stats)
+    assert why == "max_requests" and len(results) == 2
+    assert any("--max-requests" in l and "--resume" in l for l in logs)
+    assert "max-requests" in path.with_suffix(".md").read_text(encoding="utf-8")
+
+
+def test_request_cap_inside_an_intent_marks_it_error_not_fail(api_client):
+    from app import chat
+    from tests.fake_llm import FakeLLM, say
+    api_client.app.dependency_overrides[chat.get_llm] = lambda: FakeLLM(say("Which dish?"))
+    stats = agent_run.RunStats(local=True, max_requests=1)
+    stats.model_requests = 1                                # cap already reached before the first turn
+    intent = next(i for i in oracle.INTENTS if i["id"] == 1)
+    res = agent_run.run_intent(api_client, intent, sleep=lambda s: None, log=lambda *_: None, stats=stats)
+    assert res["errors"] == ["request_cap"] and agent_run.intent_status(res) == "ERROR"
+
+
+def test_timing_listener_sees_requests_and_429s_and_cannot_break_a_turn():
+    from app.agent import timing
+    seen = []
+    bad = lambda kind, status: 1 / 0
+    good = lambda kind, status: seen.append((kind, status))
+    timing.add_listener(bad); timing.add_listener(good)
+    try:
+        timing.api_event("rate_limited", 429, "RateLimitError", 1, 2.0)
+    finally:
+        timing.remove_listener(bad); timing.remove_listener(good)
+    assert seen == [("rate_limited", 429)]

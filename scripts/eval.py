@@ -43,6 +43,7 @@ def cmd_agent(a) -> int:
 
     from app import config
     from app.agent import llm as llm_mod
+    from app.agent import timing
     from evals import agent_run
     if not llm_mod.configured():
         print("The model is not configured. Put LLM_API_KEY, LLM_MODEL (and LLM_BASE_URL if needed) in .env "
@@ -50,25 +51,34 @@ def cmd_agent(a) -> int:
         return 2
     model = config.LLM_MODEL
     stop = None
+    stats = agent_run.RunStats(local=not a.url, max_requests=a.max_requests)
     if a.url:
         base = a.url.rstrip("/")
         print(f"Using the server at {base}. The model name below is from the local settings and assumed to match it.")
     else:
         base, stop = agent_run.start_local_server(quiet_timing=not a.verbose)
+        timing.add_listener(stats.on_event)
         print("Started a private local server with a temporary database.")
     print(f"Model: {model}")
     try:
         with httpx.Client(base_url=base, timeout=httpx.Timeout(180.0)) as client:
-            path, results = agent_run.run_agent_eval(
+            path, results, why = agent_run.run_agent_eval(
                 client, model=model, limit=a.limit, ids=[int(x) for x in a.ids.split(",")] if a.ids else None,
-                resume=a.resume, delay=a.delay, out=Path(a.out) if a.out else None)
+                resume=a.resume, delay=a.delay, out=Path(a.out) if a.out else None, stats=stats)
     finally:
+        timing.remove_listener(stats.on_event)
         if stop:
             stop()
     print()
     print((path.with_suffix(".md")).read_text(encoding="utf-8"))
     print(f"Wrote {path} and {path.with_suffix('.md')}")
     from evals.agent_run import intent_status
+    if why == "breaker":
+        print(agent_run.BREAKER_MESSAGE)
+        return 3
+    if why == "max_requests":
+        print(f"stopped: the --max-requests cap ({a.max_requests}) was reached; resume later with --resume")
+        return 4
     return 0 if all(intent_status(r) in ("PASS", "PASS (some n/a)") for r in results) else 1
 
 
@@ -88,6 +98,8 @@ def main() -> int:
     g.add_argument("--limit", type=int, help="only the first N intents")
     g.add_argument("--ids", help="only these intent ids, comma separated, e.g. 1,5,6")
     g.add_argument("--resume", action="store_true", help="keep finished intents from today's results file")
+    g.add_argument("--max-requests", type=int, dest="max_requests",
+                   help="stop the run (and save) once this many model API requests have been made; checked before each turn")
     g.add_argument("--delay", type=float, default=0.0, help="seconds to wait between calls")
     g.add_argument("--out", help="results file (default evals/results/<date>-<model>.json)")
     g.add_argument("--verbose", action="store_true", help="show the server's timing log lines")
