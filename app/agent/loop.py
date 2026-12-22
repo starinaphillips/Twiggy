@@ -5,6 +5,7 @@ Events are dicts {"event": name, "data": {...}}:
   start, token, tool_call, tool_result, catalog, cart, preview, order, done, error
 """
 import json
+import time
 from typing import AsyncIterator
 
 import anyio
@@ -12,6 +13,7 @@ import anyio
 from .. import config, core, db
 from ..errors import TwiggyError
 from . import gate as gate_mod
+from . import timing
 from .llm import LLM, Final, TextDelta
 from .prompt import system_prompt
 from .store import Conversation
@@ -52,17 +54,27 @@ async def run_turn(llm: LLM, bridge: ToolBridge, conv: Conversation, user_id: in
     conv.messages.append({"role": "user", "content": text})
     yield {"event": "start", "data": {"turn": state.turn}}
     tool_calls_made = 0
+    timer = timing.start(f"[user {user_id} turn {state.turn}]")
+    outcome_word = "ok"
     try:
         specs = await bridge.specs()
         system = {"role": "system", "content": system_prompt(await anyio.to_thread.run_sync(_profile, user_id))}
         for _step in range(config.AGENT_MAX_LLM_STEPS):
             final = Final()
-            async for item in llm.stream([system] + conv.messages, specs):
-                if isinstance(item, TextDelta):
-                    if item.text:
-                        yield {"event": "token", "data": {"text": item.text}}
-                else:
-                    final = item
+            timing.activate(timer)
+            timer.model_start()
+            try:
+                async for item in llm.stream([system] + conv.messages, specs):
+                    if isinstance(item, TextDelta):
+                        if item.text:
+                            timer.token()
+                            yield {"event": "token", "data": {"text": item.text}}
+                    else:
+                        final = item
+            except BaseException:
+                timer.model_end(0, ok=False)
+                raise
+            timer.model_end(len(final.tool_calls))
             assistant: dict = {"role": "assistant", "content": final.content or None}
             if final.tool_calls:
                 assistant["tool_calls"] = [{"id": c.id, "type": "function",
@@ -85,6 +97,7 @@ async def run_turn(llm: LLM, bridge: ToolBridge, conv: Conversation, user_id: in
                 yield {"event": "tool_call", "data": {"id": call.id, "name": call.name, "arguments": args or {},
                                                       "label": describe_call(call.name, args or {})}}
                 blocked = False
+                tool_t0 = time.perf_counter()
                 if tool_calls_made > config.AGENT_MAX_TOOL_CALLS:
                     outcome = Outcome(False, "TOO_MANY_CALLS: Too many tool calls for one message. Answer the user "
                                              "now with what you have.", None, "TOO_MANY_CALLS")
@@ -101,6 +114,7 @@ async def run_turn(llm: LLM, bridge: ToolBridge, conv: Conversation, user_id: in
                         blocked = True
                 else:
                     outcome = await bridge.call(call.name, args, user_id)
+                timer.tool(call.name, tool_t0, outcome.ok, outcome.error_code or "", blocked)
                 if not blocked and args is not None:
                     gate_mod.record_result(state, call.name, outcome.ok, outcome.data, outcome.error_code)
 
@@ -129,10 +143,15 @@ async def run_turn(llm: LLM, bridge: ToolBridge, conv: Conversation, user_id: in
         # the model kept asking for tools and never answered
         conv.messages.append({"role": "assistant", "content": "Sorry, I got stuck on that. Could you say it another way?"})
         yield {"event": "token", "data": {"text": "Sorry, I got stuck on that. Could you say it another way?"}}
+        outcome_word = "hit the step limit"
         yield {"event": "done", "data": {"turn": state.turn, "tool_calls": tool_calls_made, "step_limit": True}}
     except TwiggyError as e:
+        outcome_word = f"failed ({e.code})"
         yield {"event": "error", "data": {"error": e.code, "message": e.message}}
     except Exception:
+        outcome_word = "failed (agent_error)"
         yield {"event": "error", "data": {"error": "agent_error", "message": "Something went wrong. Please try again."}}
     finally:
+        timer.finish(outcome_word)
+        timing.activate(None)
         _repair(conv)

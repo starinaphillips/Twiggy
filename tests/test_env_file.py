@@ -3,7 +3,7 @@ import logging
 
 from app import config
 
-SECRET = "sk-test-SECRET-value-123"
+SECRET = "FAKE-VALUE-not-a-key-123"
 
 
 def test_real_environment_variable_wins_over_the_file(tmp_path, monkeypatch):

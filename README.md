@@ -32,6 +32,22 @@ Tests:
 .\.venv\Scripts\python.exe -m pytest -m "slow or not slow" # also the big 45-profile allergen/diet sweep (~2 minutes)
 ```
 
+### Timing log (server terminal only)
+
+Every chat turn prints lines like these to the terminal where uvicorn runs (never to the browser, never to a file):
+
+```
+13:42:47 TIMING [user 1 turn 3] model call #1: 1320 ms, first token none (no text), 1 tool call(s) requested
+13:42:47 TIMING [user 1 turn 3] tool search_restaurants: 54 ms
+13:42:48 TIMING [user 1 turn 3] model API RATE LIMITED (HTTP 429) on attempt 1; retrying in 2.0s (attempt 2)
+13:42:49 TIMING [user 1 turn 3] first streamed token after 2410 ms (since the user's message)
+13:42:49 TIMING [user 1 turn 3] model call #2: 1180 ms, first token 640 ms, 0 tool call(s) requested
+13:42:49 TIMING [user 1 turn 3] turn ok: total 2870 ms, first token 2410 ms, 2 model call(s), 1 tool call(s), rate-limited 1, retried 1
+```
+
+Only milliseconds, tool names, success flags, error codes and the model API's HTTP status or exception class are
+logged. Messages, tool arguments and results, prompts, URLs and keys never are.
+
 ## Get a token (REST and MCP use the same tokens)
 
 ```powershell

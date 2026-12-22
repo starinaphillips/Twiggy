@@ -3,8 +3,15 @@ OpenAI-style chat-completions endpoint (LLM_BASE_URL / LLM_API_KEY / LLM_MODEL).
 from dataclasses import dataclass, field
 from typing import AsyncIterator, Protocol
 
+import anyio
+
 from .. import config
 from ..errors import TwiggyError
+from . import timing
+
+MAX_ATTEMPTS = 2                # one try plus one retry, as before; now each failure is logged
+RETRY_WAIT_SECONDS = 0.5
+MAX_RETRY_AFTER_SECONDS = 5.0
 
 
 @dataclass
@@ -34,6 +41,15 @@ def configured() -> bool:
     return bool(config.LLM_API_KEY and config.LLM_MODEL)
 
 
+def _retry_wait(e) -> float:
+    """Honour a Retry-After header (seconds), capped, else a short fixed wait."""
+    try:
+        value = float(e.response.headers.get("retry-after", ""))
+        return min(max(value, 0.0), MAX_RETRY_AFTER_SECONDS)
+    except (AttributeError, TypeError, ValueError):
+        return RETRY_WAIT_SECONDS
+
+
 class OpenAICompatibleLLM:
     def __init__(self):
         if not configured():
@@ -42,13 +58,35 @@ class OpenAICompatibleLLM:
                               "providers other than OpenAI) on the server.")
         from openai import AsyncOpenAI
         self.client = AsyncOpenAI(api_key=config.LLM_API_KEY, base_url=config.LLM_BASE_URL or None,
-                                  timeout=config.LLM_TIMEOUT_SECONDS, max_retries=1)
+                                  timeout=config.LLM_TIMEOUT_SECONDS, max_retries=0)
+
+    async def _open(self, messages, tools):
+        """Start the streamed request. Retries once on rate limits, timeouts, connection errors and 5xx, and logs
+        every failure (class and status only, never the message) so slow or throttled runs are visible."""
+        import openai
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            try:
+                return await self.client.chat.completions.create(
+                    model=config.LLM_MODEL, messages=messages, tools=tools or None, stream=True,
+                    temperature=config.LLM_TEMPERATURE)
+            except openai.APIStatusError as e:
+                status = e.status_code
+                kind = "rate_limited" if status == 429 else "http_error"
+                retryable = status in (408, 409, 429) or status >= 500
+                wait = _retry_wait(e) if retryable and attempt < MAX_ATTEMPTS else None
+                timing.api_event(kind, status, type(e).__name__, attempt, wait)
+                if wait is None:
+                    raise
+            except (openai.APIConnectionError, openai.APITimeoutError) as e:     # timeout is a connection error
+                wait = RETRY_WAIT_SECONDS if attempt < MAX_ATTEMPTS else None
+                timing.api_event("connection", None, type(e).__name__, attempt, wait)
+                if wait is None:
+                    raise
+            await anyio.sleep(wait)
 
     async def stream(self, messages: list[dict], tools: list[dict]):
         try:
-            response = await self.client.chat.completions.create(
-                model=config.LLM_MODEL, messages=messages, tools=tools or None, stream=True,
-                temperature=config.LLM_TEMPERATURE)
+            response = await self._open(messages, tools)
             text: list[str] = []
             calls: dict[int, dict] = {}
             async for chunk in response:
