@@ -39,3 +39,10 @@ def test_a_price_from_an_earlier_turn_does_not_count(conn):
     before = len(chat.conv.messages)
     chat.say("price again?", FakeLLM(say("It is ₹341.")))          # no tool call this turn
     assert [b["amount"] for b in check_turn(chat.conv.messages, before)] == [341.0]
+
+
+def test_digits_in_ids_and_names_do_not_excuse_a_wrong_price():
+    tools = ['{"id": "D0286", "name": "Dragon Hub 286", "price": 341, "rating": 4.2}']
+    assert [b["amount"] for b in check_price_grounding("It costs ₹286.", tools)] == [286.0]
+    assert check_price_grounding("It costs ₹341.", tools) == []
+    assert check_price_grounding("Total is ₹858", ['{"warnings": ["Total ₹858 is over your budget"]}']) == []

@@ -18,23 +18,25 @@ def amounts_in_text(text: str) -> list[float]:
     return [_num(a or b) for a, b in _AMOUNT.findall(text or "")]
 
 
-def _numbers_in(value, out: set) -> None:
+# Only money-like fields count. Digits in ids and names ("D0286", "Dragon Hub 67") are not prices, so a model that
+# says "₹286" cannot be excused by a dish id that happens to contain 286.
+_MONEY_KEY = re.compile(r"price|total|amount|remaining|limit|budget|cost", re.I)
+
+
+def _numbers_in(value, out: set, key: str = "") -> None:
     if isinstance(value, bool):
         return
     if isinstance(value, (int, float)):
-        out.add(float(value))
+        if _MONEY_KEY.search(key):
+            out.add(float(value))
     elif isinstance(value, str):
-        for m in re.findall(r"\d[\d,]*(?:\.\d+)?", value):
-            try:
-                out.add(_num(m))
-            except ValueError:
-                pass
+        out.update(amounts_in_text(value))
     elif isinstance(value, dict):
-        for v in value.values():
-            _numbers_in(v, out)
+        for k, v in value.items():
+            _numbers_in(v, out, str(k))
     elif isinstance(value, (list, tuple)):
         for v in value:
-            _numbers_in(v, out)
+            _numbers_in(v, out, key)
 
 
 def tool_result_numbers(tool_texts: list[str]) -> set:
@@ -44,7 +46,7 @@ def tool_result_numbers(tool_texts: list[str]) -> set:
         try:
             _numbers_in(json.loads(t), out)
         except (ValueError, TypeError):
-            _numbers_in(t, out)
+            out.update(amounts_in_text(t))
     return out
 
 

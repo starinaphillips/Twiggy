@@ -1,4 +1,114 @@
 <!doctype html>
+<html lang="en">
+<head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#e8590c">
 <title>Twiggy Genie</title>
-<p>Twiggy Genie is booting. The chat UI arrives in a later step.</p>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%8C%BF%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+
+<!-- ============ sign in / sign up ============ -->
+<main id="auth" class="auth" hidden>
+  <div class="auth-card">
+    <div class="brand"><span class="logo">🌿</span><h1>Twiggy <em>Genie</em></h1></div>
+    <p class="tag">Tell Genie what you feel like eating. It searches, checks your diet and allergens, and orders.</p>
+
+    <div class="tabs" role="tablist">
+      <button type="button" id="tab-login" role="tab" aria-selected="true">Log in</button>
+      <button type="button" id="tab-signup" role="tab" aria-selected="false">Sign up</button>
+    </div>
+
+    <form id="login-form" autocomplete="on">
+      <label>Email <input name="email" type="email" required autocomplete="username" inputmode="email"></label>
+      <label>Password <input name="password" type="password" required autocomplete="current-password"></label>
+      <button class="primary" type="submit">Log in</button>
+    </form>
+
+    <form id="signup-form" hidden autocomplete="on">
+      <label>Email <input name="email" type="email" required autocomplete="username" inputmode="email"></label>
+      <label>Password <small>(8+ characters)</small>
+        <input name="password" type="password" required minlength="8" autocomplete="new-password"></label>
+      <div class="row2">
+        <label>Diet
+          <select name="diet">
+            <option value="veg">Vegetarian</option>
+            <option value="eggetarian">Eggetarian</option>
+            <option value="nonveg">Non-vegetarian</option>
+            <option value="jain">Jain</option>
+          </select></label>
+        <label>City
+          <select name="city">
+            <option>Bengaluru</option><option>Mumbai</option><option>Delhi</option>
+            <option>Pune</option><option>Hyderabad</option><option>Chennai</option>
+          </select></label>
+      </div>
+      <label>Allergies <small>(comma separated, e.g. peanut, milk)</small>
+        <input name="allergens" type="text" autocomplete="off"></label>
+      <div class="row2">
+        <label>Budget per order (₹) <input name="budget" type="number" min="1" inputmode="numeric"></label>
+        <label>Delivery address <input name="address" type="text" autocomplete="street-address"></label>
+      </div>
+      <button class="primary" type="submit">Create account</button>
+    </form>
+
+    <p id="auth-error" class="error" role="alert" hidden></p>
+
+    <div class="demo">
+      <span>or just look around</span>
+      <div class="demo-row">
+        <select id="demo-user" aria-label="Demo account">
+          <option value="alice@twiggy.demo">Alice · veg · peanut allergy · Bengaluru</option>
+          <option value="bob@twiggy.demo">Bob · non-veg · shellfish allergy · Mumbai</option>
+          <option value="carol@twiggy.demo">Carol · Jain · gluten + milk · Delhi</option>
+          <option value="dan@twiggy.demo">Dan · eggetarian · fish + sesame · Pune</option>
+        </select>
+        <button id="demo-login" type="button" class="ghost">Use demo login</button>
+      </div>
+    </div>
+  </div>
+</main>
+
+<!-- ============ the app ============ -->
+<div id="app" class="app" hidden>
+  <header class="top">
+    <div class="brand small"><span class="logo">🌿</span><b>Twiggy <em>Genie</em></b></div>
+    <div id="profile-chips" class="chips"></div>
+    <div class="top-actions">
+      <button id="new-chat" class="icon-btn" type="button" title="Start a new chat" aria-label="Start a new chat">↺</button>
+      <button id="logout" class="icon-btn" type="button" title="Log out" aria-label="Log out">⎋</button>
+    </div>
+  </header>
+
+  <div class="panes" data-tab="chat">
+    <section id="pane-chat" class="pane chat" aria-label="Chat with Genie">
+      <div id="log" class="log" aria-live="polite"></div>
+      <div id="suggestions" class="suggestions"></div>
+      <form id="composer" class="composer" autocomplete="off">
+        <textarea id="input" rows="1" maxlength="2000" placeholder="What are you in the mood for?" aria-label="Message Genie"></textarea>
+        <button id="send" class="primary send" type="submit" aria-label="Send">➤</button>
+      </form>
+    </section>
+
+    <aside id="pane-cart" class="pane side" aria-label="Your cart">
+      <div id="cart-slip" class="slip"></div>
+    </aside>
+
+    <aside id="pane-orders" class="pane side" aria-label="Your orders">
+      <div id="orders-panel"></div>
+    </aside>
+  </div>
+
+  <nav class="tabbar" aria-label="Sections">
+    <button type="button" data-go="chat" class="on"><span>💬</span>Chat</button>
+    <button type="button" data-go="cart"><span>🧾</span>Cart <i id="cart-badge" hidden>0</i></button>
+    <button type="button" data-go="orders"><span>🛵</span>Orders</button>
+  </nav>
+</div>
+
+<div id="toast" class="toast" role="status" hidden></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

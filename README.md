@@ -51,6 +51,16 @@ Four accounts are created on every start (and recreated if the database was wipe
 
 The password is public, so on a deployment that should not have these accounts set `TWIGGY_DEMO_USERS=0`.
 
+## The web app
+
+Open `http://localhost:8000/` (plain HTML, CSS and JS in `web/`, no build step). Log in, sign up, or press **Use demo
+login**. Chat with Genie; restaurant and dish cards, the cart slip, the confirmation card and the order tracker all
+draw their prices, names and totals from server data (SSE `catalog`, `cart`, `preview` and `order` events), never from
+the model's wording. A rupee amount in Genie's text that is not in that turn's data gets a wavy underline.
+
+To try the UI without an LLM key: `.venv\Scripts\python scripts\dev_fake_server.py` (port 8765, demo clock 120x), then
+type `noodles`, `show the menu`, `veg biryani`, `wrong price`, `preview my order`, and click **Yes, place it**.
+
 ## MCP server
 
 Endpoint: `/mcp` (and `/mcp/`), Streamable HTTP, stateless, JSON responses, bearer token. Tools: `search_restaurants`,

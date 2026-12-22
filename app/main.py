@@ -7,7 +7,8 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import api, catalog, chat, config, db, demo, mcp_server
@@ -58,6 +59,15 @@ app.include_router(api.router)
 app.include_router(chat.router)
 app.add_route("/mcp", mcp_gateway)     # both spellings reach the same endpoint, with no redirect
 app.add_route("/mcp/", mcp_gateway)
+
+
+WEB_DIR = config.ROOT / "web"
+app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
+
+
+@app.get("/", include_in_schema=False)
+def index():
+    return FileResponse(WEB_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/healthz")

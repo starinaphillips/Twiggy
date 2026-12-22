@@ -3,11 +3,14 @@
 Every route except signup, login and the eval token needs `Authorization: Bearer <token>`,
 and every cart/order route is scoped to the user behind that token.
 """
+import json
 import re
 import secrets
 from typing import Any
 
+import anyio
 from fastapi import APIRouter, Body, Depends, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from . import auth, config, core, db, ratelimit, safety
@@ -250,6 +253,49 @@ def orders(limit: int = 20, user_id: int = Depends(current_user), conn=Depends(g
 @router.get("/orders/{order_id}")
 def order(order_id: str, user_id: int = Depends(current_user), conn=Depends(get_conn)):
     return core.track_order(conn, user_id, order_id)
+
+
+TERMINAL = ("DELIVERED", "CANCELLED")
+TRACK_POLL_SECONDS = 1.0
+TRACK_MAX_SECONDS = 3 * 60 * 60
+
+
+@router.get("/orders/{order_id}/stream")
+async def order_stream(order_id: str, user_id: int = Depends(current_user)):
+    """Live tracking as Server-Sent Events: a `status` event whenever the status or minutes remaining change,
+    then `end` once the order is delivered or cancelled. A page that opens it later gets the current state first."""
+    def read():
+        conn = db.connect()
+        try:
+            return core.track_order(conn, user_id, order_id)
+        finally:
+            conn.close()
+
+    first = await anyio.to_thread.run_sync(read)          # raises order_not_found as a normal JSON error
+
+    async def events():
+        view, last, waited = first, None, 0.0
+        while True:
+            key = (view["status"], view["minutes_remaining"], view["can_cancel"])
+            if key != last:
+                last = key
+                yield f"event: status\ndata: {json.dumps(view, ensure_ascii=False)}\n\n"
+            if view["status"] in TERMINAL:
+                yield "event: end\ndata: {}\n\n"
+                return
+            if waited >= TRACK_MAX_SECONDS:
+                return
+            await anyio.sleep(TRACK_POLL_SECONDS)
+            waited += TRACK_POLL_SECONDS
+            if int(waited) % 15 == 0 and waited == int(waited):
+                yield ": keep-alive\n\n"
+            try:
+                view = await anyio.to_thread.run_sync(read)
+            except TwiggyError:
+                return
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @router.post("/orders/{order_id}/cancel")

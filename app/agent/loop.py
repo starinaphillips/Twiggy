@@ -2,7 +2,7 @@
 place_order) and ask again; stop when it answers in plain text, or when a step limit is hit.
 
 Events are dicts {"event": name, "data": {...}}:
-  start, token, tool_call, tool_result, cart, preview, order, done, error
+  start, token, tool_call, tool_result, catalog, cart, preview, order, done, error
 """
 import json
 from typing import AsyncIterator
@@ -114,6 +114,9 @@ async def run_turn(llm: LLM, bridge: ToolBridge, conv: Conversation, user_id: in
                     shown = public_data(call.name, outcome.data)
                     if call.name in CART_TOOLS:
                         yield {"event": "cart", "data": shown}
+                    elif call.name in ("search_restaurants", "get_menu"):
+                        # the web app draws dish cards from this data, never from the model's wording
+                        yield {"event": "catalog", "data": {"id": call.id, "tool": call.name, "result": shown}}
                     elif call.name == "preview_order":
                         yield {"event": "preview", "data": shown}
                     elif call.name in ("place_order", "track_order", "cancel_order"):
