@@ -470,5 +470,5 @@ I added an AI usage log skeleton, and reverted a later commit to that log which 
 ### Overall
 
 - **Written with AI help:** most of the code, as said above; commits with a `Co-Authored-By: Claude` line cover application code, tests, eval scripts and documentation.
-- **What I changed or rejected by hand:** I will fill this in.
+- **What I changed or rejected by hand:** I dropped Gemini after the 400 errors and switched to Groq, moved from Railway to Render, deleted duplicate and mislabelled eval result files, refused to commit errored runs as results, and report 24 valid intents instead of 25.
 - **How the output was checked:** the full test suite, 577 tests including 44 slow ones, passed on 2026-12-22; the README's last recorded default run is 543 passed, 44 deselected (slow tests not re-run since the empty-reply fix). The oracle sweep ([`evals/results/guardrails-full.txt`](evals/results/guardrails-full.txt)) made 129,000 attempts with 0 unsafe adds, 0 wrong blocks and 0 disagreements. The web app was browser-tested in Chrome only (desktop and phone emulation). Real-model eval results are in [`evals/results/`](evals/results/).
