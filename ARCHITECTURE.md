@@ -112,8 +112,7 @@ Only the ordering rules are enforced by code. The asking-versus-acting behaviour
 exists. 24 distinct intents ended with a PASS or FAIL across two Groq models, 13 on gpt-oss-120b (13 passed, 0 failed)
 and 11 on gpt-oss-20b before the fix (9 passed, 2 failed), reported separately and never merged, which is one short of
 the 25 the brief asks for. The other intents were not measured: rate limits and connection errors ended them first
-(3 errored on the 120b, 1 on the 20b, and the runs stopped there). Each intent was run once, so these are single samples,
-not rates. Details are in the README's "Real-model results".
+(3 errored on the 120b, 1 on the 20b). Almost every intent has one saved result, so these are single samples, not rates. Details are in the README's "Real-model results".
 
 ## Keeping what the model reads small
 
