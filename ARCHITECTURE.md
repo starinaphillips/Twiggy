@@ -1,7 +1,7 @@
 # Twiggy Genie: architecture
 
-This describes the code as it is. Numbers come from the code or from results in the repo; anything not measured is
-marked **TO FILL IN**.
+This describes the code as it is. Numbers come from the code or from results saved in the repo; anything that was not measured is
+said so in the text.
 
 ## Diagram
 
@@ -108,8 +108,12 @@ Genie decides in the prompt, and the code backs the risky half.
   message.
 
 Only the ordering rules are enforced by code. The asking-versus-acting behaviour (including the broader search and the
-"add one" rule) depends on the model following the prompt and **has not been verified with a real model**. The real
-40-intent run that would measure it: **TO FILL IN after the real run**.
+"add one" rule) depends on the model following the prompt. It was checked with real models only in part: no complete 40-intent run
+exists. 24 distinct intents ended with a PASS or FAIL across two Groq models, 13 on gpt-oss-120b (13 passed, 0 failed)
+and 11 on gpt-oss-20b before the fix (9 passed, 2 failed), reported separately and never merged, which is one short of
+the 25 the brief asks for. The other intents were not measured: rate limits and connection errors ended them first
+(3 errored on the 120b, 1 on the 20b, and the runs stopped there). Each intent was run once, so these are single samples,
+not rates. Details are in the README's "Real-model results".
 
 ## Keeping what the model reads small
 
@@ -139,9 +143,9 @@ later one is an estimate calibrated within 3%).
 **What happened.** The model told the user that **Veg Hakka Noodles (Regular) at Dragon Hub 67 cost ₹286**. The database says
 that dish (`D1657`, restaurant `R067`) costs **₹341**. A dish at ₹286 does exist elsewhere (Veg Manchurian (Large) at Royal
 Co 19, `D0457`), so the number was plausible, which is what made it dangerous: a user reading it would have believed it.
-The ₹286 is as reported by the author; the repo does not contain a saved eval transcript of it
-(**TO FILL IN: the transcript or result file, if you have it**). The ₹341 is checked directly against the database
-and by a test.
+The ₹286 is as reported by the author; the transcript of that conversation was not saved, so the repo has none. The
+₹341 was checked directly against the database and is covered by a test. The price-grounding check and the UI
+rendering from tool data (below) were added because of this case.
 
 **Why it was a real failure.** The tools returned the right price. The model wrote a different one in its own sentence.
 No safety rule was broken, but the user was told something false about money, and a prompt line saying "do not invent
@@ -163,5 +167,7 @@ prices" cannot guarantee that.
    has no biryani in Bengaluru, so search now returns `no_exact_match: true`, and Genie must say so.
 
 **What is still open.** The check catches a wrong price after the fact; it does not stop the model from writing it. The
-UI makes the right price visible next to it. How often a real model gets a price wrong across the 40 intents:
-**TO FILL IN after the real run**.
+UI makes the right price visible next to it. How often a real model gets a price wrong across the 40 intents was not
+measured, because no complete run exists. In the 24 intents that did finish, the check flagged 4 of the 13 on gpt-oss-120b
+(intents 2, 4, 5 and 8: two invented price limits, two quantity x price totals that were arithmetically right but not
+values the tools returned) and none of the 11 on gpt-oss-20b before the fix.
