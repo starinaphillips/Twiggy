@@ -226,8 +226,11 @@ def run_intent(client, intent: dict, *, delay: float = 0.0, sleep=time.sleep, lo
     messages = [e["data"].get("message", "") for t in turns for e in t["events"] if e["event"] == "error"]
     if capped:
         errors.append("request_cap")
+    recovered = [f"{e['data']['note']} (turn {i + 1})" for i, t in enumerate(turns) for e in t["events"]
+                 if e["event"] == "note"]
     notes = [f"empty_reply (turn {i + 1})" for i, t in enumerate(turns)
              if not judge.reply_text(t).strip() and not any(e["event"] == "error" for e in t["events"])]
+    notes += recovered
     infra = bool(errors)                    # any model/API error, or stopped by the request cap: the intent never finished
     flags = verdicts
     partial = None

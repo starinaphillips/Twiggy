@@ -449,3 +449,55 @@ def test_two_users_over_http_do_not_share_a_conversation(api):
     events = parse_sse(api.post("/api/chat", json={"message": "yes"}, headers=b).text)
     assert next(d for k, d in events if k == "tool_result")["error_code"] == "NO_PREVIEW"
     assert api.get("/api/orders", headers=b).json()["orders"] == []
+
+
+# ---- empty replies: a turn never ends without assistant text
+
+NUDGE = "You gave no answer."
+
+
+def _tokens(events):
+    return "".join(e["data"]["text"] for e in events if e["event"] == "token").strip()   # a blank first reply may stream spaces
+
+
+def _notes(events):
+    return [e["data"]["note"] for e in events if e["event"] == "note"]
+
+
+def test_empty_then_good_reply_is_recovered(conn):
+    uid = new_user(conn)
+    llm = FakeLLM(call("search_restaurants", query="zzzz"), say("  "), say("Nothing matched; want a different cuisine?"))
+    ev = Chat(uid).say("something odd", llm)
+    assert _tokens(ev) == "Nothing matched; want a different cuisine?"
+    assert _notes(ev) == ["empty_reply_recovered"]
+    assert ev[-1]["event"] == "done"
+    assert NUDGE in llm.seen[-1][-1]["content"] and llm.tools_seen == []
+
+
+def test_empty_then_empty_gives_the_fixed_fallback(conn):
+    from app.agent.loop import EMPTY_REPLY_FALLBACK
+    uid = new_user(conn)
+    chat = Chat(uid)
+    ev = chat.say("something odd", FakeLLM(say(""), say("   ")))
+    assert _tokens(ev) == EMPTY_REPLY_FALLBACK
+    assert _notes(ev) == ["empty_reply_fallback"]
+    assert ev[-1]["event"] == "done"
+    assert chat.conv.messages[-1] == {"role": "assistant", "content": EMPTY_REPLY_FALLBACK}
+    assert all(NUDGE not in str(m.get("content")) for m in chat.conv.messages)      # the nudge is not kept in history
+
+
+def test_normal_reply_is_unchanged(conn):
+    uid = new_user(conn)
+    llm = FakeLLM(say("Hello there!"))
+    ev = Chat(uid).say("hi", llm)
+    assert _tokens(ev) == "Hello there!"
+    assert _notes(ev) == [] and len(llm.seen) == 1
+
+
+def test_empty_reply_path_never_places_an_order(conn):
+    uid = new_user(conn)
+    before = order_count(conn, uid)
+    # the recovery call is made with no tools, and even a model that tries place_order there gets no order
+    ev = Chat(uid).say("yes", FakeLLM(say(""), call("place_order"), say("")))
+    assert order_count(conn, uid) == before
+    assert names(ev, "tool_call") == [] and ev[-1]["event"] == "done" and _tokens(ev)

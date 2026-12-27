@@ -21,6 +21,10 @@ from .slim import HISTORY_MARK, compress_result
 from .tools import Outcome, ToolBridge, public_data
 from .trace import describe_call, describe_result
 
+EMPTY_REPLY_NUDGE = "You gave no answer. Reply to the user in one or two sentences using the tool results above."
+EMPTY_REPLY_FALLBACK = ("I couldn't put an answer together for that. Tell me a dish, a cuisine or a restaurant and "
+                        "I'll search again.")
+
 CART_TOOLS = {"add_to_cart", "remove_from_cart", "clear_cart", "view_cart"}
 
 
@@ -97,6 +101,29 @@ async def run_turn(llm: LLM, bridge: ToolBridge, conv: Conversation, user_id: in
                                            for c in final.tool_calls]
             conv.messages.append(assistant)
             if not final.tool_calls:
+                if not (final.content or "").strip():
+                    # never end a turn without text: one more call (no tools, so it cannot act), then a fixed message
+                    conv.messages.pop()
+                    text_out = ""
+                    timer.model_start()
+                    try:
+                        async for item in llm.stream([system] + conv.messages + [{"role": "user", "content": EMPTY_REPLY_NUDGE}], []):
+                            if isinstance(item, TextDelta):
+                                if item.text:
+                                    text_out += item.text
+                                    yield {"event": "token", "data": {"text": item.text}}
+                    except BaseException:
+                        timer.model_end(0, ok=False)
+                        raise
+                    timer.model_end(0)
+                    if text_out.strip():
+                        note = "empty_reply_recovered"
+                    else:
+                        note = "empty_reply_fallback"
+                        text_out = EMPTY_REPLY_FALLBACK
+                        yield {"event": "token", "data": {"text": text_out}}
+                    conv.messages.append({"role": "assistant", "content": text_out})
+                    yield {"event": "note", "data": {"note": note}}
                 conv.trim()
                 yield {"event": "done", "data": {"turn": state.turn, "tool_calls": tool_calls_made}}
                 return

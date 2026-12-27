@@ -124,7 +124,7 @@ def test_tool_definitions_are_short_and_keep_the_safety_wording(conn):
 
 def test_the_system_prompt_is_shorter_and_every_rule_is_still_there():
     text = system_prompt({"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 400})
-    assert len(text) < 3000                                                    # was 3,830 characters
+    assert len(text) < 3200                                                    # was 3,830 characters (3,000 before the three rules added after eval intents 15 and 17)
     low = " ".join(text.split()).lower()
     for rule in ["only from this turn's tool results", "never invent or recall", "call the tool again", "one short question",
                  "never guess a quantity or restaurant", "no_exact_match=true means nothing in their city",
