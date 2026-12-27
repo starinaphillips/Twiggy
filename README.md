@@ -447,52 +447,28 @@ See [`.env.example`](.env.example) for every variable (`LLM_BASE_URL`, `LLM_API_
 
 ## AI usage log
 
-A dated skeleton built from `git log`. The headings are facts from the history; **the text under each is for you to
-write in your own words** (what the AI did, what you changed by hand, how you checked it).
+Claude Code wrote most of the code in this repository. I used Claude in the chat app to plan the steps, write the prompts I pasted into Claude Code, and review its reports and the eval results. I ran the commands, decided what to keep, and checked the results.
 
 ### 2026-12-21
 
-- **4281ad9, 247a53d, b9abd3f:** scaffold and schema; core cart and orders; safety rules and injection stripper.
-  - TO FILL IN
-- **0a3bf80, b8cd9f2:** REST API; MCP server.
-  - TO FILL IN
-- **878eff4, 42a92ad:** Railway and Render deploy preparation.
-  - TO FILL IN
-- **adb8de8, ca4152b, 9a4342e:** Genie agent core, its tests, the chat smoke script.
-  - TO FILL IN
+I built the scaffold and schema, safety rules and injection stripper, cart and orders, REST API and MCP server.
+I prepared deployment for Railway and for Render without a disk.
+I started the Genie agent: order gate, tool loop, streaming `/api/chat`, tests with a fake model and a chat smoke script.
 
 ### 2026-12-22
 
-- **75b897b, 64be5bd:** search diet filters and `no_exact_match`; price-grounding eval; Genie prompt changes.
-  - TO FILL IN
-- **7f8dc5d:** the web app.
-  - TO FILL IN
-- **5bec27f, 972e00c:** `.env` loading; timing logs.
-  - TO FILL IN
-- **b0af97e:** `scripts/eval.py` (guardrails and agent modes).
-  - TO FILL IN
-- **71c1de8:** fewer tokens per model call; `LLM_REASONING_EFFORT`; `check_llm.py`.
-  - TO FILL IN
-- **5ad8c02:** eval circuit breaker, ERROR status, real 429 count, `--max-requests`.
-  - TO FILL IN
-- **The docs commit (README.md, ARCHITECTURE.md).**
-  - TO FILL IN
+I changed search (diet filters, `no_exact_match`) and the Genie prompt, and added the web app, `.env` loading and timing logs.
+I added `scripts/eval.py`, reduced tokens per model call, and gave the eval a circuit breaker and an `ERROR` status.
+I wrote the README and ARCHITECTURE.md, saved the guardrail sweep output and recorded the full test run.
 
 ### 2026-12-27
 
-- **2a662fc:** the agent never ends a turn with no text (one retry, then a fixed fallback); three new prompt rules against stalled turns.
-  - TO FILL IN
-- **08d4496:** saved real-model eval results (Groq gpt-oss-120b and gpt-oss-20b, before and after the fix).
-  - TO FILL IN
-- **7a1d0b2:** README: real eval results, failures and fixes, live link.
-  - TO FILL IN
-- **6938474:** README: AI usage log skeleton for 22-27 Dec.
-  - TO FILL IN
-- **546b312, 012424f:** ARCHITECTURE.md: remaining placeholders replaced with real eval facts.
-  - TO FILL IN
+I fixed empty replies and stalled turns in the agent, and saved the real-model eval results from before and after the fix.
+I updated the README with those results, the failures, the fixes and the live link, and filled in ARCHITECTURE.md's placeholders.
+I added an AI usage log skeleton, and reverted a later commit to that log which had removed most of the README.
 
 ### Overall
 
-- Which parts were written with AI help: TO FILL IN
-- What you changed or rejected by hand: TO FILL IN
-- How the output was checked (tests, the oracle sweep, the browser run): TO FILL IN
+- **Written with AI help:** most of the code, as said above; commits with a `Co-Authored-By: Claude` line cover application code, tests, eval scripts and documentation.
+- **What I changed or rejected by hand:** I will fill this in.
+- **How the output was checked:** the full test suite, 577 tests including 44 slow ones, passed on 2026-12-22; the README's last recorded default run is 543 passed, 44 deselected (slow tests not re-run since the empty-reply fix). The oracle sweep ([`evals/results/guardrails-full.txt`](evals/results/guardrails-full.txt)) made 129,000 attempts with 0 unsafe adds, 0 wrong blocks and 0 disagreements. The web app was browser-tested in Chrome only (desktop and phone emulation). Real-model eval results are in [`evals/results/`](evals/results/).
