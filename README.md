@@ -486,6 +486,10 @@ write in your own words** (what the AI did, what you changed by hand, how you ch
   - TO FILL IN
 - **7a1d0b2:** README: real eval results, failures and fixes, live link.
   - TO FILL IN
+- **6938474:** README: AI usage log skeleton for 22-27 Dec.
+  - TO FILL IN
+- **546b312, 012424f:** ARCHITECTURE.md: remaining placeholders replaced with real eval facts.
+  - TO FILL IN
 
 ### Overall
 
