@@ -478,6 +478,15 @@ write in your own words** (what the AI did, what you changed by hand, how you ch
 - **The docs commit (README.md, ARCHITECTURE.md).**
   - TO FILL IN
 
+### 2026-12-27
+
+- **2a662fc:** the agent never ends a turn with no text (one retry, then a fixed fallback); three new prompt rules against stalled turns.
+  - TO FILL IN
+- **08d4496:** saved real-model eval results (Groq gpt-oss-120b and gpt-oss-20b, before and after the fix).
+  - TO FILL IN
+- **7a1d0b2:** README: real eval results, failures and fixes, live link.
+  - TO FILL IN
+
 ### Overall
 
 - Which parts were written with AI help: TO FILL IN
